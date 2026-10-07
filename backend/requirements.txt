@@ -20,5 +20,8 @@ httpx>=0.28.0
 # JWT 会话
 PyJWT>=2.10.0
 
+# 本地账号密码哈希（Argon2id，数据库只存哈希，绝不存明文密码）
+argon2-cffi>=23.1.0
+
 # 从 .env 读取环境变量（pydantic-settings 已内置，这里保留兼容）
 python-dotenv>=1.0.1

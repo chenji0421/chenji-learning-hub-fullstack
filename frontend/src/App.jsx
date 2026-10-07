@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getToken, setToken } from "./api.js";
+import { api } from "./api.js";
 import Home from "./pages/Home.jsx";
 import About from "./pages/About.jsx";
 import Articles from "./pages/Articles.jsx";
@@ -29,6 +29,9 @@ function parseHash() {
 export default function App() {
   const [route, setRoute] = useState(parseHash());
   const [user, setUser] = useState(null);
+  // 是否已经问过后端「我是谁」。没问完之前页面先等一下，
+  // 避免受保护页面在刷新瞬间闪出「请先登录」。
+  const [authReady, setAuthReady] = useState(false);
   // 主题：优先用本地保存的，其次跟随系统偏好，默认浅色
   const [theme, setTheme] = useState(() => {
     const saved = localStorage.getItem(THEME_KEY);
@@ -63,21 +66,15 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  // 有 token 时拉取用户信息；登录/退出时通过 auth:changed 事件通知刷新
+  // 登录状态存在 HttpOnly Cookie 里，前端直接问后端「我是谁」即可。
+  // 登录 / 登出 / 改密后通过 auth:changed 事件通知这里重新拉取。
   useEffect(() => {
     const loadUser = () => {
-      if (!getToken()) {
-        setUser(null);
-        return;
-      }
       api
         .me()
         .then(setUser)
-        .catch((e) => {
-          // token 过期/无效时清掉本地 token，否则管理页会卡在「正在获取登录状态…」
-          if (e.status === 401) setToken(null);
-          setUser(null);
-        });
+        .catch(() => setUser(null)) // 未登录或凭证过期都算未登录
+        .finally(() => setAuthReady(true));
     };
     loadUser();
     const onAuth = () => loadUser();
@@ -85,14 +82,13 @@ export default function App() {
     return () => window.removeEventListener("auth:changed", onAuth);
   }, []);
 
-  // 登出：调用后端吊销 token，清掉 localStorage，回首页
+  // 登出：后端吊销凭证并清 Cookie，前端只需刷新登录态
   const handleLogout = async () => {
     try {
       await api.logout();
     } catch (e) {
-      // 后端登出是幂等的，网络失败也照常清本地 token
+      // 后端登出是幂等的，网络失败也照常当作已退出
     }
-    setToken(null);
     setUser(null);
     window.dispatchEvent(new Event("auth:changed"));
     window.location.hash = "#/";
@@ -126,7 +122,7 @@ export default function App() {
   } else if (route === "login") {
     page = <Login />;
   } else if (route === "admin") {
-    page = <Admin user={user} />;
+    page = <Admin user={user} authReady={authReady} />;
   } else {
     page = <Home user={user} />;
   }
@@ -214,14 +210,20 @@ export default function App() {
           <div className="sidebar-user">
             {user ? (
               <>
-                <img
-                  src={user.avatar_url}
-                  alt=""
-                  width="34"
-                  height="34"
-                  className="avatar"
-                  title={user.username}
-                />
+                {user.avatar_url ? (
+                  <img
+                    src={user.avatar_url}
+                    alt=""
+                    width="34"
+                    height="34"
+                    className="avatar"
+                    title={user.username}
+                  />
+                ) : (
+                  <span className="avatar avatar-placeholder" aria-hidden="true">
+                    {(user.name || user.username || "我").slice(0, 1)}
+                  </span>
+                )}
                 <div className="sidebar-user-info">
                   <span className="sidebar-user-name" title={user.username}>
                     {user.username}
@@ -276,13 +278,19 @@ export default function App() {
           <div className="topbar-right">
             {user && (
               <a className="topbar-user" href="#/account" title={user.username}>
-                <img
-                  src={user.avatar_url}
-                  alt=""
-                  width="24"
-                  height="24"
-                  className="avatar"
-                />
+                {user.avatar_url ? (
+                  <img
+                    src={user.avatar_url}
+                    alt=""
+                    width="24"
+                    height="24"
+                    className="avatar"
+                  />
+                ) : (
+                  <span className="avatar avatar-placeholder" aria-hidden="true">
+                    {(user.name || user.username || "我").slice(0, 1)}
+                  </span>
+                )}
                 <span className="topbar-username">
                   {user.username}
                   {user.is_admin ? " · 管理员" : ""}

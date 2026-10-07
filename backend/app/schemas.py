@@ -420,14 +420,49 @@ class AboutProfileRead(AboutProfileBase):
 
 
 # ---------------- 认证 / 用户 ----------------
+# 本地登录密码长度下限：太短容易被撞库，同时给一个宽松上限避免超长输入拖慢哈希
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 128
+
+
+class LoginRequest(BaseModel):
+    """本地登录：账号 + 密码。
+
+    登录账号直接用 users.username（已有字段，不新增 account / login_name 之类
+    的重复字段），因此原来用 GitHub 登录的老账号，设置密码后还是同一个 User。
+    """
+
+    username: RequiredNonEmpty = Field(..., description="登录账号（用户名），大小写不敏感")
+    password: str = Field(..., min_length=1, description="登录密码")
+
+
+class ChangePasswordRequest(BaseModel):
+    """修改密码：必须提供当前密码，并两次输入新密码。"""
+
+    current_password: str = Field(..., min_length=1, description="当前密码")
+    new_password: str = Field(
+        ...,
+        min_length=PASSWORD_MIN_LENGTH,
+        max_length=PASSWORD_MAX_LENGTH,
+        description=f"新密码，至少 {PASSWORD_MIN_LENGTH} 位",
+    )
+    confirm_new_password: str = Field(..., min_length=1, description="确认新密码")
+
+
 class UserRead(BaseModel):
+    """返回给前端的当前用户信息。
+
+    不含 github_id、更不含 password_hash——前端只需要身份与权限。
+    email 是可选的资料字段（本地登录不依赖它，仅留给将来找回密码用），可为空。
+    """
+
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    github_id: int
+    email: str | None = None
     username: str
-    name: str
-    avatar_url: str
+    name: str = ""
+    avatar_url: str = ""
     role: str = "reader"  # admin / reader
     is_admin: bool = False
 
@@ -506,14 +541,10 @@ class NoteItemRead(NoteItemBase):
 
 
 class LoginResponse(BaseModel):
+    """GitHub OAuth 入口返回的授权地址（迁移期保留）。"""
+
     authorize_url: str
 
 
 class LogoutResponse(BaseModel):
     ok: bool
-
-
-class Token(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user: UserRead

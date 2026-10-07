@@ -26,7 +26,7 @@ export const TOOLBOX_GROUPS = [
       },
       {
         name: "管理后台",
-        what: "登录 GitHub 后，写文章、改计划、管理内容的工作台。",
+        what: "用账号和密码登录后，写文章、改计划、管理内容的工作台。",
         when: "想发新文章、调整学习计划、清理测试内容时。",
         action: "进入后台",
         url: "#/admin",
@@ -175,8 +175,16 @@ export const TOOLBOX_GROUPS = [
           "按顺序检查：① 服务器是否在运行；② Docker 容器是否正常（docker ps）；③ Nginx 是否启动；④ 域名解析是否指向服务器 IP。任一环节断了，就从断掉的那一步开始修。",
       },
       {
+        name: "账号密码登录不上",
+        what: "输入账号和密码后提示「账号或密码错误」。",
+        when: "忘记密码，或账号还没初始化过本地密码时。",
+        action: "查看检查点",
+        detail:
+          "① 确认账号（用户名）是该账号本身的 username，例如 chenji0421，大小写不敏感；② 连续输错 5 次会触发限速，等 5 分钟再试；③ 需要重设密码时，在服务器上执行 docker compose exec backend python scripts/set_local_password.py，按提示重新设置。",
+      },
+      {
         name: "GitHub 登录失败",
-        what: "点了「使用 GitHub 登录」后没有成功。",
+        what: "点了「使用 GitHub 登录」后没有成功（备用入口）。",
         when: "点了登录按钮、授权完没有跳回或提示错误时。",
         action: "查看检查点",
         detail:

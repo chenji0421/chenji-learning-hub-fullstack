@@ -49,12 +49,30 @@ class Plan(Base):
 
 
 class User(Base):
-    """GitHub 登录用户。管理员判定看 username 是否等于配置的管理员用户名。"""
+    """登录用户。
+
+    本站账号 + 密码是主要登录方式：登录账号就是 username，密码哈希
+    password_hash 由管理员用 CLI 脚本（backend/scripts/set_local_password.py）
+    初始化，登录全程只查本站数据库，不依赖任何第三方身份服务。
+
+    权限归属这个用户本身（is_admin），不再由 GitHub 用户名推导——
+    这样换了登录方式，管理员依然是同一个 User（id 不变），历史数据不受影响。
+
+    github_id 仅为迁移期兼容保留：老的 GitHub OAuth 账号仍能用它找到同一个
+    User；纯本地账号该字段为 NULL。等 GitHub OAuth 彻底下线后再删掉这一列。
+    """
 
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, index=True)
-    github_id = Column(Integer, unique=True, index=True, nullable=False)
+    # 可选资料字段：邮箱（统一小写存储）。本地登录不依赖它，仅留给将来找回密码用
+    email = Column(String(200), unique=True, index=True, nullable=True)
+    # Argon2id 哈希，未设置本地密码时为 NULL（此时该账号不能本地登录）
+    password_hash = Column(String(255), nullable=True)
+    # 管理员标记。权限属于 User 本身，不依赖 GitHub 用户名
+    is_admin = Column(Boolean, default=False, nullable=False)
+    # 迁移期保留：GitHub 用户 id，纯本地账号为 NULL
+    github_id = Column(Integer, unique=True, index=True, nullable=True)
     username = Column(String(100), unique=True, index=True, nullable=False)
     name = Column(String(200), default="")
     avatar_url = Column(String(500), default="")

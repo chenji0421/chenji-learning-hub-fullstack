@@ -1,4 +1,15 @@
+import { useState } from "react";
+import { api } from "../api.js";
+
 export default function Account({ user, onLogout }) {
+  // 注意：hooks 必须在「未登录」提前 return 之前调用，否则违反 hooks 规则
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+  const [busy, setBusy] = useState(false);
+
   if (!user) {
     return (
       <div className="account">
@@ -7,7 +18,7 @@ export default function Account({ user, onLogout }) {
         <div className="empty-state">
           <span className="empty-icon">🔑</span>
           <h2>还没有登录</h2>
-          <p>使用 GitHub 账号登录后，可以在这里查看你的账号信息和角色。</p>
+          <p>用账号和密码登录后，可以在这里查看账号信息、修改密码。</p>
           <a className="btn btn-primary" href="#/login">
             去登录
           </a>
@@ -16,19 +27,48 @@ export default function Account({ user, onLogout }) {
     );
   }
 
+  const handleChangePassword = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    setError("");
+    setDone("");
+    setBusy(true);
+    try {
+      await api.changePassword({
+        current_password: current,
+        new_password: next,
+        confirm_new_password: confirm,
+      });
+      setDone("密码已修改，新密码立即生效，旧密码同时失效。");
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="account">
       <h1 className="page-title">账号中心</h1>
       <p className="page-sub">当前登录的账号信息。</p>
 
       <div className="account-card">
-        <img
-          src={user.avatar_url}
-          alt=""
-          width="72"
-          height="72"
-          className="account-avatar"
-        />
+        {user.avatar_url ? (
+          <img
+            src={user.avatar_url}
+            alt=""
+            width="72"
+            height="72"
+            className="account-avatar"
+          />
+        ) : (
+          <span className="avatar avatar-placeholder account-avatar" aria-hidden="true">
+            {(user.name || user.username || "我").slice(0, 1)}
+          </span>
+        )}
         <div className="account-info">
           <div className="account-name">{user.name || user.username}</div>
           <div className="account-username">@{user.username}</div>
@@ -38,10 +78,12 @@ export default function Account({ user, onLogout }) {
             ) : (
               <span className="badge badge-reader">读者</span>
             )}
-            <span className="muted"> · GitHub OAuth 登录</span>
+            <span className="muted">
+              {" "}· 账号密码登录{user.email ? ` · ${user.email}` : ""}
+            </span>
           </div>
           {!user.is_admin && (
-            <p className="account-no-admin">暂无管理权限。只有 <code>chenji0421</code> 可以进入管理后台。</p>
+            <p className="account-no-admin">暂无管理权限，只能浏览内容。</p>
           )}
         </div>
       </div>
@@ -57,9 +99,59 @@ export default function Account({ user, onLogout }) {
         </button>
       </div>
 
+      <section className="account-section">
+        <h2 className="account-section-title">修改密码</h2>
+        <p className="account-section-sub">
+          修改后旧密码立即失效，当前浏览器会自动保持登录。
+        </p>
+        <form className="account-form" onSubmit={handleChangePassword}>
+          <label className="login-field">
+            <span className="login-field-label">当前密码</span>
+            <input
+              type="password"
+              value={current}
+              onChange={(e) => setCurrent(e.target.value)}
+              autoComplete="current-password"
+              required
+              disabled={busy}
+            />
+          </label>
+          <label className="login-field">
+            <span className="login-field-label">新密码（至少 8 位）</span>
+            <input
+              type="password"
+              value={next}
+              onChange={(e) => setNext(e.target.value)}
+              autoComplete="new-password"
+              minLength={8}
+              required
+              disabled={busy}
+            />
+          </label>
+          <label className="login-field">
+            <span className="login-field-label">确认新密码</span>
+            <input
+              type="password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              autoComplete="new-password"
+              minLength={8}
+              required
+              disabled={busy}
+            />
+          </label>
+
+          {error && <div className="error-box">{error}</div>}
+          {done && <div className="success-box">{done}</div>}
+
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {busy ? "提交中…" : "修改密码"}
+          </button>
+        </form>
+      </section>
+
       <div className="account-note muted">
-        账号基于 GitHub 授权登录，角色由后端按用户名判断。只有{" "}
-        <code>chenji0421</code> 是管理员，其他登录用户为读者，只能浏览内容。
+        账号使用本站自己的账号 + 密码体系，登录不依赖 GitHub 等第三方服务。
       </div>
     </div>
   );

@@ -12,6 +12,12 @@ services:
       ADMIN_GITHUB_LOGIN: ${ADMIN_GITHUB_LOGIN:-chenji0421}
       AUTH_SECRET: ${AUTH_SECRET}
       AUTH_EXPIRE_MINUTES: ${AUTH_EXPIRE_MINUTES:-10080}
+      # 本地登录会话 Cookie（FRONTEND_URL 是 https 时 Secure 自动开启）
+      COOKIE_NAME: ${COOKIE_NAME:-chl_session}
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      LOGIN_MAX_ATTEMPTS: ${LOGIN_MAX_ATTEMPTS:-5}
+      LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-300}
       FRONTEND_URL: ${FRONTEND_URL}
       DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/chenji_hub.db}
       DATA_DIR: ${DATA_DIR:-/app/data}

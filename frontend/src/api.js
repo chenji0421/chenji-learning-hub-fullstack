@@ -1,60 +1,52 @@
-// 与后端通信的统一封装：管理 token、处理错误、集中暴露 API 方法。
+// 与后端通信的统一封装：处理错误、集中暴露 API 方法。
 // 开发时用 Vite 代理（/api -> localhost:8000），无需配 VITE_API_URL；
 // 部署时如果前后端不同域，再通过 VITE_API_URL 指定后端地址。
+//
+// 登录凭证放在 HttpOnly Cookie 里，前端拿不到也不需要拿：
+// 每个请求带 credentials: "include"，由浏览器自动携带。
 
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
-export const TOKEN_KEY = "chl_token";
+// 所有请求都带上 Cookie（本地开发和线上部署下前后端都同源）
+const WITH_CREDENTIALS = { credentials: "include" };
 
-export function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+function toError(res, data) {
+  const detail = data?.detail;
+  const msg =
+    typeof detail === "string" ? detail : detail?.[0]?.msg || `请求失败（${res.status}）`;
+  const err = new Error(msg);
+  err.status = res.status; // 附带状态码，调用方可区分 401 未登录 vs 网络错误
+  return err;
 }
 
 async function request(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...WITH_CREDENTIALS,
+    ...options,
+    headers,
+  });
 
   if (res.status === 204) return null;
 
   const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const detail = data?.detail;
-    const msg =
-      typeof detail === "string" ? detail : detail?.[0]?.msg || `请求失败（${res.status}）`;
-    const err = new Error(msg);
-    err.status = res.status; // 附带状态码，调用方可区分 401 过期 vs 网络错误
-    throw err;
-  }
+  if (!res.ok) throw toError(res, data);
   return data;
 }
 
 // multipart 上传专用：不手动设 Content-Type，让浏览器自动带 boundary
 async function requestForm(path, { method = "POST", body } = {}) {
-  const headers = {};
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const res = await fetch(`${API_BASE}${path}`, { method, body, headers });
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...WITH_CREDENTIALS,
+    method,
+    body,
+  });
 
   if (res.status === 204) return null;
 
   const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const detail = data?.detail;
-    const msg =
-      typeof detail === "string" ? detail : detail?.[0]?.msg || `请求失败（${res.status}）`;
-    const err = new Error(msg);
-    err.status = res.status;
-    throw err;
-  }
+  if (!res.ok) throw toError(res, data);
   return data;
 }
 
@@ -62,8 +54,19 @@ export const api = {
   // 健康检查
   health: () => request("/api/health"),
 
-  // 认证
-  loginUrl: async () => {
+  // 认证（本站账号 + 密码为主；GitHub 仅作迁移期备用入口）
+  login: (username, password) =>
+    request("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  changePassword: (payload) =>
+    request("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  // GitHub 备用登录：拿到授权地址后由浏览器跳转过去
+  githubLoginUrl: async () => {
     const data = await request("/api/auth/github/start");
     return data.authorize_url;
   },

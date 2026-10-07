@@ -1,0 +1,50 @@
+# ============================================================
+# Docker build context 排除清单
+#
+# 背景：docker-compose.server.yml 里 backend / frontend 两个镜像的
+# build.context 都是仓库根目录 "."，
+#   backend  : COPY backend/requirements.txt / backend/app / backend/scripts
+#   frontend : COPY frontend/package*.json + COPY frontend ./
+# 而 .gitignore 只约束 Git，对 docker build 完全无效。
+# 没有本文件时，根 .env / backend/.env / frontend/.env / *.db / .venv /
+# node_modules 会被整包打进 build context 送给 docker daemon。
+#
+# 注意：不要排除 deploy/（frontend.Dockerfile 要 COPY 里面的 nginx 配置），
+#       也不要排除 backend/app、backend/scripts、frontend/src 等构建必需目录。
+# ============================================================
+
+# ---------- 密钥与本地配置：绝不进 build context ----------
+.env
+**/.env
+**/.env.local
+**/*.env.local
+**/.env.*.local
+
+# ---------- 依赖与构建产物 ----------
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.py[cod]
+**/node_modules/
+**/dist/
+
+# ---------- 数据库与备份（含真实用户数据） ----------
+**/*.db
+**/*.sqlite3
+backups/
+
+# ---------- 上传数据（学习笔记 PDF 等） ----------
+backend/data/
+uploads/
+**/*.pdf
+
+# ---------- 版本控制 / CI / 文档 ----------
+.git/
+.github/
+docs/
+
+# ---------- 编辑器 / 系统 ----------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

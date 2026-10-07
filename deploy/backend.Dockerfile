@@ -16,6 +16,8 @@ RUN pip install --no-cache-dir --retries 5 --upgrade pip \
     && pip install --no-cache-dir --retries 5 -r requirements.txt
 
 COPY backend/app ./app
+# 管理脚本（本地密码初始化 / 重置），线上用 docker compose exec backend 调用
+COPY backend/scripts ./scripts
 
 EXPOSE 8000
 

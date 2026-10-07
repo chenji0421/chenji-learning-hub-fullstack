@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app import auth as auth_service
-from app.config import settings
 from app.database import get_db
 from app.models import Article, User
 from app.schemas import ArticleCreate, ArticleRead, ArticleUpdate
@@ -16,8 +15,8 @@ router = APIRouter(prefix="/api", tags=["articles"])
 
 
 def _is_admin(user: User | None) -> bool:
-    """带 token 且是配置的管理员才返回 True。"""
-    return user is not None and user.username == settings.admin_github_login
+    """已登录且是管理员才返回 True。权限取 User 自身的 is_admin。"""
+    return user is not None and user.is_admin
 
 
 @router.get("/articles", response_model=list[ArticleRead])

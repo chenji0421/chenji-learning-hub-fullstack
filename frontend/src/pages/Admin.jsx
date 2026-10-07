@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getToken } from "../api.js";
+import { api } from "../api.js";
 import renderMarkdown from "../markdown.jsx";
 import { changelog } from "../data/changelog.js";
 import NotesAdmin from "../components/NotesAdmin.jsx";
@@ -75,7 +75,7 @@ const ADMIN_TABS = [
   { key: "ops", icon: "🛠️", label: "运维状态" },
 ];
 
-export default function Admin({ user }) {
+export default function Admin({ user, authReady = true }) {
   const [tab, setTab] = useState("overview");
   const [articles, setArticles] = useState([]);
   const [plans, setPlans] = useState([]);
@@ -157,29 +157,28 @@ export default function Admin({ user }) {
     runHealthCheck();
   }, []);
 
-  if (!getToken()) {
-    return (
-      <div className="empty-state">
-        <h2>请先使用 GitHub 登录</h2>
-        <p>登录后才能进入管理后台，并管理文章和计划。</p>
-        <a className="btn btn-primary" href="#/login">
-          前往 GitHub 登录
-        </a>
-      </div>
-    );
+  // 登录态未知时先等一下，避免刷新页面时闪一下「请先登录」
+  if (!authReady) {
+    return <div className="loading">正在获取登录状态…</div>;
   }
 
   if (!user) {
-    return <div className="loading">正在获取登录状态…</div>;
+    return (
+      <div className="empty-state">
+        <h2>请先登录</h2>
+        <p>登录后才能进入管理后台，并管理文章和计划。</p>
+        <a className="btn btn-primary" href="#/login">
+          去登录
+        </a>
+      </div>
+    );
   }
 
   if (!user.is_admin) {
     return (
       <div className="empty-state">
         <h2>没有管理权限</h2>
-        <p>
-          只有 GitHub 用户名为 <code>chenji0421</code> 的管理员可以管理内容。
-        </p>
+        <p>只有管理员账号可以管理内容，当前账号仅能浏览。</p>
       </div>
     );
   }

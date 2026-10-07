@@ -93,7 +93,7 @@ jobs:
           staging_dir="$(mktemp -d "$parent_dir/.chenji-learning-hub-release.XXXXXX")"
           tar -xzf "$RELEASE_ARCHIVE" -C "$staging_dir"
 
-          for required_file in docker-compose.server.yml scripts/deploy-production.sh; do
+          for required_file in docker-compose.server.yml scripts/deploy-production.sh scripts/backup-production-db.sh scripts/backup_db.py; do
             if [ ! -f "$staging_dir/$required_file" ]; then
               echo "Release archive is missing $required_file" >&2
               exit 1

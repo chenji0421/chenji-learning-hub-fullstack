@@ -1,13 +1,13 @@
 # 沉积 Learning Hub Fullstack
 
-这是 **沉积 Learning Hub 的全栈版本**——一个可以用 GitHub 登录的个人博客 / 学习工作台。
+这是 **沉积 Learning Hub 的全栈版本**——一个用账号密码登录的个人博客 / 学习工作台。
 
 > ✅ **已上线**：https://chenji.felixfu.xyz
-> GitHub OAuth 登录可用，`chenji0421` 可以进入管理后台；GitHub Actions 自动部署、Docker / Nginx 部署流程均已跑通。
+> 登录用**本站自己的账号 + 密码**，不依赖 GitHub 等第三方身份服务；GitHub Actions 自动部署、Docker / Nginx 部署流程均已跑通。
 
 - **访客**：无需登录即可查看文章、公开计划（年表 / 月表 / 日计划）
-- **站长**：通过 **GitHub OAuth** 登录后，可以在网站上**直接写文章、修改计划**，不用再改代码
-- 本地开发用 **SQLite**，数据存在本地文件；线上部署使用 **Render PostgreSQL**，文章和计划保存在**服务器数据库**里，**不依赖浏览器 localStorage**
+- **站长**：用**账号 + 密码**登录后，可以在网站上**直接写文章、修改计划**，不用再改代码
+- 本地开发用 **SQLite**，数据存在本地文件；线上部署的数据保存在**服务器数据库**里，**不依赖浏览器 localStorage**
 
 > 项目只有真实内容：数据库初始为空，不生成假文章、假计划、假浏览量、假点赞、假评论。
 >
@@ -19,7 +19,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| **GitHub 登录** | 通过 GitHub OAuth 授权登录，后端签发 JWT；仅管理员（默认 `chenji0421`）可管理内容 |
+| **本地登录** | 账号（用户名）+ 密码登录，账号存本站数据库，密码用 Argon2id 哈希；登录凭证放 HttpOnly Cookie。不依赖 GitHub 等第三方服务 |
 | **管理员后台** | 面板化工作台：总览 / 写文章 / 内容库 / 计划管理 / 运维状态；非管理员 / 未登录用户无法进入 |
 | **文章管理** | 新增 / 编辑 / 删除文章，可存草稿或发布；草稿不会出现在访客文章页 |
 | **技术笔记** | 与普通文章共用模型，按分类「技术笔记 / 笔记」归入独立中心 |
@@ -28,7 +28,7 @@
 | **工具箱** | 沉积学习与维护工具箱：项目入口 / 内容维护 / 常用命令 / 故障排查 / 学习资料 / 进阶参考 |
 | **游戏** | 小游戏入口（暂为空状态，预留 iframe 容器） |
 | **更新日志** | 时间线展示每一次版本演进（`/#/changelog`），首页与后台同步显示当前版本 |
-| **账号中心** | 查看当前用户、GitHub 用户名、角色（admin / reader），支持退出登录 |
+| **账号中心** | 查看当前账号、角色（admin / reader），支持修改密码和退出登录 |
 | **访客浏览** | 免登录查看首页、文章、技术笔记、公开计划、工具箱、游戏、音乐台 |
 
 ---
@@ -38,9 +38,9 @@
 | 角色 | 能做什么 |
 |---|---|
 | **访客** | 查看文章（仅已发布）、查看公开计划（年表 / 月表 / 日计划） |
-| **站长**（GitHub 用户名 = `ADMIN_GITHUB_LOGIN`） | 登录后：新增 / 编辑 / 删除文章（可存草稿 / 发布）、新增 / 修改 / 删除每天的计划 |
+| **站长**（账号的 `is_admin` 为真） | 登录后：新增 / 编辑 / 删除文章（可存草稿 / 发布）、新增 / 修改 / 删除每天的计划 |
 
-权限**由后端判断**：写接口全部校验 JWT + 管理员身份，前端不做任何密码判断。
+权限**由后端判断**：写接口全部校验登录 Cookie + 管理员身份，前端不做任何权限判断。
 
 ## 版本记录
 
@@ -77,7 +77,7 @@
 | Frontend | React + Vite（线上托管于 Vercel） |
 | Backend | FastAPI（线上托管于 Render / 服务器） |
 | Database | 本地 SQLite · 线上 Render PostgreSQL |
-| Auth | GitHub OAuth + JWT |
+| Auth | 本地账号密码 + Argon2id + JWT（HttpOnly Cookie） |
 | Deploy | GitHub Actions + Docker / Nginx（服务器） |
 
 ## 目录结构
@@ -94,7 +94,8 @@ chenji-learning-hub-fullstack/
 │   │   ├── database.py       # SQLite / PostgreSQL 连接
 │   │   ├── models.py         # SQLAlchemy 模型
 │   │   ├── schemas.py        # Pydantic 模型
-│   │   ├── auth.py           # GitHub OAuth + JWT
+│   │   ├── auth.py           # 会话解析（HttpOnly Cookie + JWT）
+│   │   ├── security.py       # 密码哈希（Argon2id）+ 登录限速
 │   │   └── routers/          # 路由
 │   │       ├── auth.py
 │   │       ├── articles.py
@@ -147,7 +148,7 @@ chenji-learning-hub-fullstack/
 
 ## 本地启动
 
-需要先配置好 GitHub OAuth，再启动后端和前端两个进程。
+登录用的是**本站自己的账号 + 密码**，不需要配置任何第三方登录服务。启动后端和前端两个进程后，用下面的一次性脚本给自己设置登录密码即可。
 
 ### 0. 环境要求
 
@@ -155,7 +156,9 @@ chenji-learning-hub-fullstack/
 - **Python** 3.10+（后端，代码用了 `str | None` 等新语法）
 - 也可以用 [uv](https://docs.astral.sh/uv/) 管理 Python：`uv venv --python 3.12`
 
-### 1. 创建 GitHub OAuth App
+### 1. 创建 GitHub OAuth App（可选，迁移期备用）
+
+> 登录已经不依赖 GitHub，**本地开发可以直接跳过这一步**。只有想保留「使用 GitHub 登录」这个备用入口时才需要配。`.env` 里留空时，登录页会自动隐藏该入口。
 
 1. 打开 GitHub → Settings → Developer settings → OAuth Apps → **New OAuth App**
 2. Homepage URL：`http://localhost:5173`
@@ -201,19 +204,37 @@ npm run dev
 
 开发时 Vite 会把 `/api` 代理到 `http://localhost:8000`，无需额外配置。
 
+### 5. 设置登录密码
+
+网站不开放注册，账号由管理员初始化。给自己的账号设置登录密码：
+
+```bash
+cd backend
+python scripts/set_local_password.py
+```
+
+脚本会先显示目标账号（id / username / is_admin）让你确认，再询问**可选**邮箱（直接回车跳过），
+最后用 `getpass` 交互输入密码（输入时不显示，不会进入命令行历史）。
+登录用的是 **username**（例如 `chenji0421`），不是邮箱。
+
+- 密码至少 8 位，数据库里只保存 Argon2id 哈希，不保存明文
+- 只更新已有账号，不会新建重复用户；账号 id 和历史数据保持不变
+- 之后忘记密码也用同一个脚本重置
+- 线上 Docker 部署里执行：`docker compose exec backend python scripts/set_local_password.py`
+
 ---
 
 ## 数据保存在哪里
 
 ### 本地开发：SQLite 数据库文件
 
-本地跑开发服时，文章、计划、用户信息（GitHub 登录账号）全部保存在 **SQLite 数据库文件**里：
+本地跑开发服时，文章、计划、用户信息（登录账号）全部保存在 **SQLite 数据库文件**里：
 
 - **文件位置**：`backend/chenji_hub.db`
 - **三张表**：
   - `articles` —— 文章（含草稿 / 已发布）
   - `plans` —— 每日计划
-  - `users` —— GitHub 登录用户
+  - `users` —— 登录账号（用户名、可选邮箱、Argon2id 密码哈希、is_admin）
 
 `DATABASE_URL` 默认是 `sqlite:///./chenji_hub.db`，在 `backend/` 目录下启动后端时，
 文件就落在 `backend/chenji_hub.db`。本地不需要额外的数据库服务，表在启动时自动创建。
@@ -266,14 +287,19 @@ python scripts/restore_db.py --backup chenji_hub_20260809_203000.db --yes
 
 | 变量 | 含义 | 示例值 | 必填 |
 |---|---|---|---|
-| `GITHUB_CLIENT_ID` | GitHub OAuth App 的 Client ID（开发者设置里创建） | `your_github_client_id` | ✅ 生产必填 |
-| `GITHUB_CLIENT_SECRET` | GitHub OAuth App 的 Client Secret，**不要泄露** | `your_github_client_secret` | ✅ 生产必填 |
-| `GITHUB_OAUTH_CALLBACK_URL` | OAuth 回调地址，必须与 GitHub App 里填的回调一致 | `http://localhost:8000/api/auth/github/callback` | ✅ |
-| `ADMIN_GITHUB_LOGIN` | 站长 GitHub 用户名，只有它能管理内容（`role=admin`，其他人 `role=reader`） | `chenji0421` | ✅ |
 | `AUTH_SECRET` | JWT 签名密钥，部署时务必改成随机长字符串（至少 32 字节） | `change_me_to_a_long_random_string_at_least_32_chars` | ✅ 生产必填 |
-| `AUTH_EXPIRE_MINUTES` | 登录 token 过期时间（分钟），默认 7 天 | `10080` | 可选 |
-| `FRONTEND_URL` | 前端地址，用于 OAuth 回调跳转和 CORS 白名单 | `http://localhost:5173` | 可选 |
+| `AUTH_EXPIRE_MINUTES` | 登录有效期（分钟），默认 7 天 | `10080` | 可选 |
+| `COOKIE_NAME` | 登录会话 Cookie 名 | `chl_session` | 可选 |
+| `COOKIE_SAME_SITE` | 会话 Cookie 的 SameSite 策略 | `lax` | 可选 |
+| `COOKIE_SECURE` | 会话 Cookie 是否带 Secure；留空则按 `FRONTEND_URL` 是否 https 自动判断 | （自动） | 可选 |
+| `LOGIN_MAX_ATTEMPTS` | 登录限速：窗口期内允许的失败次数 | `5` | 可选 |
+| `LOGIN_WINDOW_SECONDS` | 登录限速窗口（秒） | `300` | 可选 |
+| `ADMIN_GITHUB_LOGIN` | **迁移期保留**：升级时用它把老账号标记为 `is_admin`，之后权限只看数据库字段 | `chenji0421` | 可选 |
+| `FRONTEND_URL` | 前端地址，用于 GitHub 回调跳转、Cookie Secure 判断和 CORS 白名单 | `http://localhost:5173` | 可选 |
 | `DATABASE_URL` | 数据库连接串，第一版用 SQLite | `sqlite:///./chenji_hub.db` | 可选 |
+| `GITHUB_CLIENT_ID` | GitHub OAuth App 的 Client ID（**可选**，仅备用登录入口） | 空 | 可选 |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth App 的 Client Secret（**可选**），**不要泄露** | 空 | 可选 |
+| `GITHUB_OAUTH_CALLBACK_URL` | OAuth 回调地址，启用备用入口时须与 GitHub App 里填的一致 | `http://localhost:8000/api/auth/github/callback` | 可选 |
 
 ---
 
@@ -289,23 +315,29 @@ python scripts/restore_db.py --backup chenji_hub_20260809_203000.db --yes
 
 ## 权限模型
 
-| 操作 | 访客 | 管理员（`ADMIN_GITHUB_LOGIN`） |
+| 操作 | 访客 | 管理员 |
 |---|---|---|
 | 查看文章 / 计划 | ✅（文章仅已发布） | ✅（含草稿） |
 | 新增 / 编辑 / 删除文章、计划 | ❌ | ✅ |
 
-判断依据是 GitHub 用户名，可在 `.env` 的 `ADMIN_GITHUB_LOGIN` 修改。
+判断依据是数据库里该账号的 `is_admin` 字段，与 GitHub 用户名无关。
+老版本按 `ADMIN_GITHUB_LOGIN` 判定管理员，升级时会有一次自动迁移，
+把对应账号标记为 `is_admin`（不改 id、不改任何业务数据），之后就只看这个字段了。
+
+账号由管理员用 `backend/scripts/set_local_password.py` 初始化，网站不开放注册。
 
 ## API 一览
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
 | GET | `/api/health` | 健康检查 | 公开 |
-| GET | `/api/auth/github/start` | 获取 GitHub 授权地址 | 公开 |
-| GET | `/api/auth/github/callback` | GitHub 回调，签发 JWT | 公开 |
-| GET | `/api/auth/me` | 当前登录用户（含 role） | 登录 |
-| POST | `/api/auth/logout` | 登出，吊销当前 token | 登录 |
-| GET | `/api/articles` | 文章列表（管理员带 token 可见全部含草稿，访客仅已发布） | 公开 |
+| POST | `/api/auth/login` | 账号 + 密码登录，成功写 HttpOnly Cookie | 公开 |
+| GET | `/api/auth/me` | 当前登录用户（含 role / is_admin） | 登录 |
+| POST | `/api/auth/logout` | 登出，吊销当前凭证并清 Cookie | 公开（幂等） |
+| POST | `/api/auth/change-password` | 修改密码（需当前密码，改完旧密码失效） | 登录 |
+| GET | `/api/auth/github/start` | 获取 GitHub 授权地址（备用入口） | 公开 |
+| GET | `/api/auth/github/callback` | GitHub 回调，写 HttpOnly Cookie（备用入口） | 公开 |
+| GET | `/api/articles` | 文章列表（管理员登录后可见全部含草稿，访客仅已发布） | 公开 |
 | GET | `/api/articles/{id}` | 文章详情（草稿仅管理员可见） | 公开 |
 | POST | `/api/admin/articles` | 新增文章 | 管理员 |
 | PUT | `/api/admin/articles/{id}` | 编辑文章 | 管理员 |
@@ -352,7 +384,9 @@ GitHub Pages 只托管**静态文件**，而这个全栈项目需要一个常驻
 
 项目已带好部署配置文件：`render.yaml`（后端 Web 服务 + PostgreSQL 数据库）和 `frontend/vercel.json`（指定前端目录与构建命令）。
 
-### 第 1 步：创建线上版 GitHub OAuth App
+### 第 1 步：创建线上版 GitHub OAuth App（可选，迁移期备用）
+
+> 登录已不依赖 GitHub，**这一步可以直接跳过**。只有想保留备用登录入口时才配。真正的首次登录靠部署后执行 `set_local_password.py` 给已有账号设置密码。
 
 在 GitHub → Settings → Developer settings → OAuth Apps 新建（或编辑现有）：
 

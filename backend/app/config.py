@@ -5,6 +5,7 @@
 """
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/app/config.py -> backend -> 项目根目录
@@ -23,13 +24,27 @@ class Settings(BaseSettings):
     github_client_secret: str = ""
     github_oauth_callback_url: str = "http://localhost:8000/api/auth/github/callback"
 
-    # 管理员 GitHub 用户名（只有该用户可以管理内容，登录后 role=admin）
+    # 迁移期保留：老管理员对应的 GitHub 用户名，仅在首次升级时用来把
+    # 权限落到 users.is_admin。之后管理员身份只由数据库里的 is_admin 决定。
     admin_github_login: str = "chenji0421"
 
     # 会话密钥（用于签发/验证 JWT，部署时务必改成随机长字符串，至少 32 字节）
     auth_secret: str = "dev-secret-change-me-please-use-a-long-random-string"
     auth_algorithm: str = "HS256"
     auth_expire_minutes: int = 60 * 24 * 7  # 7 天
+
+    # ---- 本地登录会话 Cookie ----
+    # 登录凭证只放在 HttpOnly Cookie 里，前端 JavaScript 读不到，避免 XSS 直接偷走长期凭证
+    cookie_name: str = "chl_session"
+    cookie_same_site: str = "lax"
+    # Secure 标记：留空则按 FRONTEND_URL 是否 https 自动判断
+    # （线上 https 自动开启；本地 http://localhost 开发自动关掉，否则浏览器不会回传 Cookie）
+    cookie_secure: bool | None = None
+
+    # ---- 登录限速（内存版，防暴力破解）----
+    # 同一来源在窗口期内失败次数超限后拒绝登录，直到窗口滑过
+    login_max_attempts: int = 5
+    login_window_seconds: int = 300
 
     # 前端地址（用于 OAuth 回调跳转和 CORS）
     frontend_url: str = "http://localhost:5173"
@@ -46,6 +61,29 @@ class Settings(BaseSettings):
     # 数据目录（学习笔记 PDF 等上传文件）。本地默认 backend/data，
     # Docker 部署时通过 DATA_DIR=/app/data 指向已挂载的 volume
     data_dir: str = ""
+
+    @field_validator("cookie_secure", mode="before")
+    @classmethod
+    def _blank_cookie_secure_means_auto(cls, value):
+        """环境变量写成空字符串时按「未设置」处理，走 https 自动判断。
+
+        docker-compose 里 ${COOKIE_SECURE:-} 传进来就是空串，
+        不这样处理会让 bool | None 字段直接校验失败。
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @property
+    def use_secure_cookie(self) -> bool:
+        """会话 Cookie 是否带 Secure 标记。
+
+        显式配了 COOKIE_SECURE 就用配置值；没配就按前端地址自动判断——
+        线上是 https://chenji.felixfu.xyz 自动开启，本地 http 开发自动关闭。
+        """
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.frontend_url.startswith("https://")
 
 
 settings = Settings()

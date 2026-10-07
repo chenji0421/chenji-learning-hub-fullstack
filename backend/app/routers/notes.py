@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from starlette.responses import FileResponse
 
 from app import auth as auth_service
-from app.config import NOTES_UPLOAD_DIR, settings
+from app.config import NOTES_UPLOAD_DIR
 from app.database import get_db
 from app.models import NoteItem, NoteSection, User
 from app.schemas import (
@@ -43,8 +43,8 @@ MAX_PDF_SIZE = 50 * 1024 * 1024
 
 
 def _is_admin(user: User | None) -> bool:
-    """带 token 且是配置的管理员才返回 True。"""
-    return user is not None and user.username == settings.admin_github_login
+    """已登录且是管理员才返回 True。权限取 User 自身的 is_admin。"""
+    return user is not None and user.is_admin
 
 
 def _delete_item_file(item: NoteItem) -> None:

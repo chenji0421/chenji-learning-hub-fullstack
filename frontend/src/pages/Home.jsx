@@ -92,7 +92,7 @@ export default function Home({ user }) {
             </div>
             <div className="terminal-line">
               <span className="terminal-prompt">$</span> auth{" "}
-              <span className="terminal-val">GitHub OAuth enabled</span>
+              <span className="terminal-val">local account + password</span>
             </div>
             <div className="terminal-line">
               <span className="terminal-prompt">$</span> mode{" "}
@@ -221,7 +221,7 @@ export default function Home({ user }) {
         <div className="whats-on">
           <span className="whats-item on">✅ 文章系统已接入</span>
           <span className="whats-item on">✅ 计划系统已接入</span>
-          <span className="whats-item on">✅ GitHub 登录已接入</span>
+          <span className="whats-item on">✅ 本地账号登录已接入</span>
           <span className="whats-item on">✅ 自动部署已接入</span>
         </div>
       </section>

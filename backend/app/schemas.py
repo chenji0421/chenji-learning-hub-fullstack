@@ -449,11 +449,33 @@ class ChangePasswordRequest(BaseModel):
     confirm_new_password: str = Field(..., min_length=1, description="确认新密码")
 
 
+class SetPasswordRequest(BaseModel):
+    """首次设置本地密码：给还没有本地密码的账号补一份。
+
+    用途只有一个——已经通过 GitHub 登录进来、但 password_hash 仍为 NULL 的
+    老账号，第一次给自己设置本地密码。所以这里**不要求当前密码**（它本来就没有）。
+
+    这不是「忘记密码重置」：只能作用于当前登录 session 对应的那个 User，
+    且只在 password_hash 为 NULL 时可用；已有密码的账号必须走
+    ChangePasswordRequest 并校验当前密码，不能从这里绕过去。
+    """
+
+    new_password: str = Field(
+        ...,
+        min_length=PASSWORD_MIN_LENGTH,
+        max_length=PASSWORD_MAX_LENGTH,
+        description=f"新密码，至少 {PASSWORD_MIN_LENGTH} 位",
+    )
+    confirm_new_password: str = Field(..., min_length=1, description="确认新密码")
+
+
 class UserRead(BaseModel):
     """返回给前端的当前用户信息。
 
     不含 github_id、更不含 password_hash——前端只需要身份与权限。
     email 是可选的资料字段（本地登录不依赖它，仅留给将来找回密码用），可为空。
+    has_password 只暴露一个布尔值，前端据此在账号页区分「设置本地密码」和
+    「修改密码」两种表单，密码哈希永远不会离开服务端。
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -465,6 +487,7 @@ class UserRead(BaseModel):
     avatar_url: str = ""
     role: str = "reader"  # admin / reader
     is_admin: bool = False
+    has_password: bool = False  # 是否已设置本地密码（仅布尔值，绝不返回 hash）
 
 
 # ---------------- 学习笔记 ----------------

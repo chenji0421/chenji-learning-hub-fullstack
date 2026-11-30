@@ -65,6 +65,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  // 首次设置本地密码：只对还没有本地密码的账号（例如老的 GitHub 账号）可用，
+  // 不需要当前密码。后端会在 password_hash 已存在时拒绝，前端拿不到 hash。
+  setPassword: (payload) =>
+    request("/api/auth/set-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   // GitHub 备用登录：拿到授权地址后由浏览器跳转过去
   githubLoginUrl: async () => {
     const data = await request("/api/auth/github/start");

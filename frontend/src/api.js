@@ -72,7 +72,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  // GitHub 备用登录：拿到授权地址后由浏览器跳转过去
+  // GitHub 备用入口是否可用：页面加载只查这个，不生成 OAuth state
+  githubStatus: () => request("/api/auth/github/status"),
+  // 用户点击时才调用：生成一次性 state 并拿到授权地址，由浏览器跳转过去
   githubLoginUrl: async () => {
     const data = await request("/api/auth/github/start");
     return data.authorize_url;

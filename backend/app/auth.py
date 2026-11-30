@@ -14,8 +14,13 @@ GitHub OAuth（/api/auth/github/start 与 /callback）作为迁移期保障保�
 
 角色判定：权限属于 User 本身（users.is_admin），不再按 GitHub 用户名推导。
 """
+import base64
+import secrets
+import time
 import uuid
 from datetime import datetime, timedelta
+from hashlib import sha256
+from urllib.parse import urlencode
 
 import httpx
 import jwt
@@ -184,18 +189,121 @@ def revoke_session(request: Request) -> None:
 
 # ---------------- GitHub OAuth（迁移期保留） ----------------
 
-def get_github_authorize_url() -> str:
-    """拼出引导用户去 GitHub 授权的地址。"""
-    return (
-        f"{GITHUB_AUTHORIZE_URL}"
-        f"?client_id={settings.github_client_id}"
-        "&scope=read:user"
-        f"&redirect_uri={settings.github_oauth_callback_url}"
+# 一次性 OAuth state 的服务端存放（内存版，进程重启即清空，与 jti 吊销名单同一取舍；
+# 单进程部署够用，多进程前需换 Redis 之类的共享存储）。
+# 每个 state 绑定 10 分钟有效期和本次 PKCE 的 code_verifier。
+OAUTH_STATE_COOKIE = "chl_oauth_state"
+_OAUTH_STATE_TTL_SECONDS = 10 * 60
+_oauth_states: dict[str, dict] = {}
+
+
+def _purge_expired_oauth_states() -> None:
+    now = time.time()
+    for key in [k for k, v in _oauth_states.items() if v["expires_at"] <= now]:
+        _oauth_states.pop(key, None)
+
+
+def begin_github_oauth() -> tuple[str, str]:
+    """开始一次 GitHub OAuth：生成随机 state 和 PKCE verifier 并存到服务端。
+
+    state 会同时写进一个短期 HttpOnly Cookie 绑定当前浏览器、并出现在授权地址里。
+    回调时要求「地址里的 state」与「Cookie 里的 state」一致，且在服务端一次性消费，
+    从而挡住跨站伪造回调（login CSRF）和 state 重放。
+    """
+    _purge_expired_oauth_states()
+    state = secrets.token_urlsafe(32)
+    code_verifier = secrets.token_urlsafe(48)
+    _oauth_states[state] = {
+        "expires_at": time.time() + _OAUTH_STATE_TTL_SECONDS,
+        "code_verifier": code_verifier,
+    }
+    return state, code_verifier
+
+
+def _state_matches(a: str, b: str) -> bool:
+    """常量时间比较两个 state 字符串。
+
+    先转成字节再比：compare_digest 对 str 只接受 ASCII，回调里若塞进非 ASCII
+    的伪造 state 会抛 TypeError（变成 500）。这里统一编码后比较，畸形输入
+    干净地判为不匹配，走正常的 400 拒绝路径。
+    """
+    try:
+        return secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    except (AttributeError, UnicodeEncodeError):
+        return False
+
+
+def consume_github_state(state: str, cookie_state: str) -> str | None:
+    """校验并一次性消费 state；成功返回本次 PKCE 的 code_verifier，否则 None。
+
+    校验顺序固定，任何一步不过都不会去换 token / 建用户 / 签 Cookie：
+      1. 回调里的 state 与浏览器 Cookie 里的 state 必须都存在且完全一致
+         （Cookie 缺失或不匹配 → 不是发起这次登录的同一个浏览器，拒绝）
+      2. state 必须在服务端存在且未过期
+      3. 命中后立刻从服务端删除——只能消费一次，重放直接失败
+    """
+    if not state or not cookie_state:
+        return None
+    if not _state_matches(state, cookie_state):
+        return None
+    entry = _oauth_states.pop(state, None)  # 原子取出，天然一次性
+    if entry is None:
+        return None
+    if entry["expires_at"] <= time.time():
+        return None
+    return entry["code_verifier"]
+
+
+def discard_github_state(state: str, cookie_state: str) -> None:
+    """用户取消授权时尽力清掉匹配的 state，避免它占位到过期。"""
+    if state and cookie_state and _state_matches(state, cookie_state):
+        _oauth_states.pop(state, None)
+
+
+def set_oauth_state_cookie(response: Response, state: str) -> None:
+    """把 state 写进短期 HttpOnly Cookie，绑定发起登录的浏览器。"""
+    response.set_cookie(
+        key=OAUTH_STATE_COOKIE,
+        value=state,
+        max_age=_OAUTH_STATE_TTL_SECONDS,
+        httponly=True,
+        secure=settings.use_secure_cookie,
+        samesite=settings.cookie_same_site,
+        path="/api/auth/github",
     )
 
 
-async def exchange_code_for_token(code: str) -> str:
-    """用 GitHub 回调的 code 换取 access_token。"""
+def clear_oauth_state_cookie(response: Response) -> None:
+    """删除 state Cookie（属性要与写入时一致，否则浏览器删不掉）。"""
+    response.delete_cookie(
+        key=OAUTH_STATE_COOKIE,
+        path="/api/auth/github",
+        httponly=True,
+        secure=settings.use_secure_cookie,
+        samesite=settings.cookie_same_site,
+    )
+
+
+def get_github_authorize_url(state: str, code_verifier: str) -> str:
+    """拼出引导用户去 GitHub 授权的地址，带上 state 和 PKCE(S256)。"""
+    challenge = (
+        base64.urlsafe_b64encode(sha256(code_verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    params = {
+        "client_id": settings.github_client_id,
+        "scope": "read:user",
+        "redirect_uri": settings.github_oauth_callback_url,
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    return f"{GITHUB_AUTHORIZE_URL}?{urlencode(params)}"
+
+
+async def exchange_code_for_token(code: str, code_verifier: str) -> str:
+    """用 GitHub 回调的 code + PKCE verifier 换取 access_token。"""
     async with httpx.AsyncClient() as client:
         resp = await client.post(
             GITHUB_ACCESS_TOKEN_URL,
@@ -205,6 +313,7 @@ async def exchange_code_for_token(code: str) -> str:
                 "client_secret": settings.github_client_secret,
                 "code": code,
                 "redirect_uri": settings.github_oauth_callback_url,
+                "code_verifier": code_verifier,
             },
         )
         resp.raise_for_status()

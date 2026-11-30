@@ -323,29 +323,72 @@ def set_password(
 # ---------------- GitHub OAuth（迁移期保留） ----------------
 
 
-@router.get("/github/start", response_model=LoginResponse)
-def github_start():
-    """返回 GitHub 授权地址，前端跳转过去开始 OAuth 流程。
+@router.get("/github/status")
+def github_status():
+    """给前端探测用：只回答「GitHub 备用入口是否可用」，不生成 state。
 
-    没配置 GitHub OAuth 时返回空字符串，前端的备用入口会自动隐藏，
-    不会给用户一个点进去只会报错的坏链接。
+    页面加载 / React 重渲染只调这个接口；真正开始 OAuth 要等用户点击，
+    这样就不会因为反复渲染而不断生成并覆盖正在进行的 state。
     """
-    if not settings.github_client_id:
+    enabled = bool(settings.github_client_id and settings.github_client_secret)
+    return {"enabled": enabled}
+
+
+@router.get("/github/start", response_model=LoginResponse)
+def github_start(response: Response):
+    """用户主动发起 GitHub 登录：生成一次性 state + PKCE，返回授权地址。
+
+    state 同时写进短期 HttpOnly Cookie 以绑定当前浏览器。没配置 GitHub OAuth
+    时返回空字符串，前端备用入口不会展示坏链接。
+    """
+    if not (settings.github_client_id and settings.github_client_secret):
         return LoginResponse(authorize_url="")
-    return LoginResponse(authorize_url=auth_service.get_github_authorize_url())
+    state, code_verifier = auth_service.begin_github_oauth()
+    auth_service.set_oauth_state_cookie(response, state)
+    return LoginResponse(
+        authorize_url=auth_service.get_github_authorize_url(state, code_verifier)
+    )
 
 
 @router.get("/github/callback")
 async def github_callback(
-    code: str, response: Response, db: Session = Depends(get_db)
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    db: Session = Depends(get_db),
 ):
-    """GitHub 授权后回跳到这里：换 token、取用户、写 Cookie，再跳回前端。
+    """GitHub 授权后回跳：**先校验 state**，再换 token / 建用户 / 签 Cookie。
+
+    state 校验必须在交换 token、创建/更新用户、签发登录 Cookie 之前完成：
+      * state 缺失 / 与浏览器 Cookie 不一致 / 服务端不存在 / 已过期 / 已用过 → 拒绝
+      * 校验通过后 state 立即作废（服务端一次性消费），无法重放
 
     迁移期保障用。不再把 token 拼在跳转地址里，改为和本地登录一样写
     HttpOnly Cookie，前端不会经手登录凭证。
     """
+    cookie_state = request.cookies.get(auth_service.OAUTH_STATE_COOKIE, "")
+
+    if error:
+        # 用户在 GitHub 上取消授权 / GitHub 返回错误：清掉 state，平静地回登录页
+        auth_service.discard_github_state(state, cookie_state)
+        redirect = RedirectResponse(url=f"{settings.frontend_url}/#/login")
+        auth_service.clear_oauth_state_cookie(redirect)
+        return redirect
+
+    code_verifier = auth_service.consume_github_state(state, cookie_state)
+    if code_verifier is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="登录状态校验失败，请重新登录",
+        )
+    if not code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="GitHub 未返回授权码，请重试"
+        )
+
     try:
-        access_token = await auth_service.exchange_code_for_token(code)
+        access_token = await auth_service.exchange_code_for_token(code, code_verifier)
         github_user = await auth_service.get_github_user(access_token)
     except Exception:
         raise HTTPException(status_code=400, detail="GitHub 登录失败，请重试")
@@ -371,4 +414,5 @@ async def github_callback(
 
     redirect = RedirectResponse(url=f"{settings.frontend_url}/#/login")
     auth_service.set_session_cookie(redirect, auth_service.create_access_token(user))
+    auth_service.clear_oauth_state_cookie(redirect)
     return redirect

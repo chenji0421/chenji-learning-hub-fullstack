@@ -16,7 +16,7 @@
 export const changelog = [
   {
     version: "v1.6.0",
-    date: "2026-10-07",
+    date: "2026-11-30",
     type: "新增",
     title: "新增本站账号 + 密码登录",
     summary:

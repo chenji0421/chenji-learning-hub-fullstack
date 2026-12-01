@@ -3,6 +3,7 @@
 所有敏感信息（GitHub OAuth 密钥、JWT 密钥等）都从环境变量读取，
 不会写死在代码里。本地开发时从项目根目录的 .env 文件加载。
 """
+from hashlib import sha256
 from pathlib import Path
 
 from pydantic import field_validator
@@ -46,6 +47,45 @@ class Settings(BaseSettings):
     login_max_attempts: int = 5
     login_window_seconds: int = 300
 
+    # ---- 验证码 / 账号恢复 ----
+    # 邮箱验证码 6 位数字，有效期 5 分钟；同一接收地址 60 秒内只能发一次
+    verify_code_ttl_seconds: int = 300
+    verify_send_interval_seconds: int = 60
+    # 每个挑战最多验证 5 次，超过即作废（防暴力猜码）
+    verify_max_attempts: int = 5
+    # 发送频率：按来源 IP / 账号 / 接收地址分别计数
+    verify_send_max_attempts: int = 5
+    verify_send_window_seconds: int = 300
+    # 验证频率：按来源 IP / 账号分别计数（与单挑战次数上限叠加）
+    verify_check_max_attempts: int = 10
+    # 每日发送上限与全局费用保护（跨进程无效，单进程部署够用）
+    verify_daily_send_limit: int = 100
+    verify_daily_target_limit: int = 10
+    # 邮箱验证码 HMAC 独立密钥。生产必须单独配置；未配置时回退用 AUTH_SECRET
+    # 派生（本地开发/测试够用，但生产不应依赖回退）。
+    verify_code_hmac_secret: str = ""
+
+    # ---- 短信服务（阿里云号码认证服务「短信认证」）----
+    # 未配置或关闭时：手机绑定/手机找回明确显示「暂不可用」，绝不假装发送成功。
+    sms_enabled: bool = False
+    aliyun_access_key_id: str = ""
+    aliyun_access_key_secret: str = ""
+    aliyun_sms_sign_name: str = ""  # 号码认证控制台的系统赠送签名
+    aliyun_sms_template_code: str = ""  # 必须与赠送签名配套的赠送模板
+    aliyun_sms_scheme_name: str = ""  # 可选，留空用默认方案
+    aliyun_sms_endpoint: str = "https://dypnsapi.aliyuncs.com/"
+    aliyun_sms_country_code: str = "86"
+
+    # ---- 邮件服务（QQ 邮箱 SMTP）----
+    # 未启用时：邮箱绑定/邮箱找回明确显示「暂不可用」，绝不假装发送成功。
+    smtp_enabled: bool = False
+    smtp_host: str = "smtp.qq.com"
+    smtp_port: int = 465
+    smtp_ssl: bool = True
+    smtp_user: str = ""  # 发件 QQ 邮箱地址
+    smtp_password: str = ""  # SMTP 授权码（不是 QQ 登录密码）
+    smtp_from_name: str = "沉积 Learning Hub"
+
     # 前端地址（用于 OAuth 回调跳转和 CORS）
     frontend_url: str = "http://localhost:5173"
 
@@ -73,6 +113,20 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("sms_enabled", "smtp_enabled", "smtp_ssl", mode="before")
+    @classmethod
+    def _blank_bool_means_false(cls, value):
+        """docker-compose 里 ${SMS_ENABLED:-} 传空串时按关闭处理。"""
+        if isinstance(value, str) and not value.strip():
+            return False
+        return value
+
+    @property
+    def verify_code_key(self) -> bytes:
+        """邮箱验证码 HMAC 密钥（独立配置优先，否则由 AUTH_SECRET 派生）。"""
+        raw = self.verify_code_hmac_secret or self.auth_secret
+        return sha256(raw.encode("utf-8")).digest()
 
     @property
     def use_secure_cookie(self) -> bool:

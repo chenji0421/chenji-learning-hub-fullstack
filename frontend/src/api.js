@@ -72,6 +72,41 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  // 账号安全：短信 / 邮件服务是否已开通（页面加载只探测，不发送任何验证码）
+  securityAvailability: () => request("/api/auth/security/availability"),
+  // 绑定 / 换绑手机：发送前验证当前密码，收到验证码后再确认
+  sendPhoneBind: (payload) =>
+    request("/api/auth/security/phone/send", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  confirmPhoneBind: (payload) =>
+    request("/api/auth/security/phone/confirm", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  // 绑定 / 换绑 QQ 邮箱
+  sendEmailBind: (payload) =>
+    request("/api/auth/security/email/send", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  confirmEmailBind: (payload) =>
+    request("/api/auth/security/email/confirm", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  // 忘记密码：验证码只会发到该账号已验证绑定的手机 / 邮箱（未登录接口）
+  sendPasswordRecovery: (payload) =>
+    request("/api/auth/password-recovery/send", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  confirmPasswordRecovery: (payload) =>
+    request("/api/auth/password-recovery/confirm", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   // GitHub 备用入口是否可用：页面加载只查这个，不生成 OAuth state
   githubStatus: () => request("/api/auth/github/status"),
   // 用户点击时才调用：生成一次性 state 并拿到授权地址，由浏览器跳转过去

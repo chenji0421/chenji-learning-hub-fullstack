@@ -29,6 +29,15 @@ jobs:
       DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/opt/chenji-learning-hub' }}
       DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
       RELEASE_ARCHIVE: /tmp/chenji-release-${{ github.run_id }}.tar.gz
+      # 账号恢复的发送服务凭证：仅本生产部署 job 可见，CI 与前端都拿不到。
+      # 未配置的 Secret 会是空串，合并脚本据此保持/关闭对应服务。
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
+      ALIYUN_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
+      ALIYUN_SMS_SIGN_NAME: ${{ secrets.ALIYUN_SMS_SIGN_NAME }}
+      ALIYUN_SMS_TEMPLATE_CODE: ${{ secrets.ALIYUN_SMS_TEMPLATE_CODE }}
+      SECRETS_FILE: /tmp/chenji-env-secrets-${{ github.run_id }}
 
     steps:
       - name: Checkout release
@@ -38,6 +47,31 @@ jobs:
 
       - name: Package release
         run: git archive --format=tar.gz --output="$RUNNER_TEMP/chenji-release.tar.gz" HEAD
+
+      - name: Build env secrets payload
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/chenji-env-secrets"
+          umask 077
+          : > "$out"
+          # 值统一 base64 编码后再写入，彻底避开引号 / 特殊字符，也不进日志。
+          add() {
+            local name="$1" value="$2"
+            if [ -n "$value" ]; then
+              printf '%s=%s\n' "$name" "$(printf '%s' "$value" | base64 | tr -d '\n')" >> "$out"
+            fi
+          }
+          add SMTP_USER "$SMTP_USER"
+          add SMTP_PASSWORD "$SMTP_PASSWORD"
+          add ALIYUN_ACCESS_KEY_ID "$ALIYUN_ACCESS_KEY_ID"
+          add ALIYUN_ACCESS_KEY_SECRET "$ALIYUN_ACCESS_KEY_SECRET"
+          add ALIYUN_SMS_SIGN_NAME "$ALIYUN_SMS_SIGN_NAME"
+          add ALIYUN_SMS_TEMPLATE_CODE "$ALIYUN_SMS_TEMPLATE_CODE"
+          if [ -s "$out" ]; then
+            echo "Prepared $(wc -l < "$out") env secret entries (values not printed)."
+          else
+            echo "No env secrets configured; production .env will be left unchanged."
+          fi
 
       - name: Validate deployment secrets
         run: |
@@ -66,14 +100,24 @@ jobs:
             -i ~/.ssh/chenji_deploy_key -P "$DEPLOY_PORT" \
             "$RUNNER_TEMP/chenji-release.tar.gz" \
             "$DEPLOY_USER@$DEPLOY_HOST:$RELEASE_ARCHIVE"
+          if [ -s "$RUNNER_TEMP/chenji-env-secrets" ]; then
+            scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+              -i ~/.ssh/chenji_deploy_key -P "$DEPLOY_PORT" \
+              "$RUNNER_TEMP/chenji-env-secrets" \
+              "$DEPLOY_USER@$DEPLOY_HOST:$SECRETS_FILE"
+            ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+              -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+              "chmod 600 '$SECRETS_FILE'"
+          fi
 
       - name: Deploy on server
         run: |
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
             -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_ARCHIVE='$RELEASE_ARCHIVE' bash -s" <<'REMOTE'
+            "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_ARCHIVE='$RELEASE_ARCHIVE' SECRETS_FILE='$SECRETS_FILE' bash -s" <<'REMOTE'
           set -euo pipefail
 
+          trap 'rm -f "${SECRETS_FILE:-}"' EXIT
           DEPLOY_PATH="${DEPLOY_PATH%/}"
           if [ "$DEPLOY_PATH" != "/opt/chenji-learning-hub" ]; then
             echo "Refusing to bootstrap unexpected DEPLOY_PATH: $DEPLOY_PATH" >&2
@@ -129,6 +173,16 @@ jobs:
               echo "Restored the previous deployment directory; failed release kept at $failed_dir" >&2
             fi
             exit 1
+          fi
+
+          # 把 GitHub Secrets 里的发送服务凭证安全合并进生产 .env：
+          # 只 upsert 白名单键，不动 AUTH_SECRET / DATABASE_URL / FRONTEND_URL；
+          # VERIFY_CODE_HMAC_SECRET 在服务器本地生成并持久化。
+          if [ -n "${SECRETS_FILE:-}" ] && [ -s "${SECRETS_FILE}" ]; then
+            bash "$DEPLOY_PATH/scripts/merge-env-secrets.sh" "$DEPLOY_PATH/.env" "$SECRETS_FILE"
+            rm -f "$SECRETS_FILE"
+          else
+            echo "No env secrets payload; leaving production .env unchanged."
           fi
 
           cd "$DEPLOY_PATH"

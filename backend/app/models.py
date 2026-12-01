@@ -76,7 +76,43 @@ class User(Base):
     username = Column(String(100), unique=True, index=True, nullable=False)
     name = Column(String(200), default="")
     avatar_url = Column(String(500), default="")
+    # 会话代次：重置 / 修改密码时 +1，旧 token 的 ep 对不上即失效。
+    # 与内存版 jti 黑名单不同，这个值存在数据库里，服务重启后依然有效。
+    session_epoch = Column(Integer, default=0, nullable=False)
+    # 已验证的手机号（统一存 +86XXXXXXXXXXX），未绑定为 NULL。
+    # 只有通过短信验证码验证后才写入，不能仅凭填写就视为已绑定。
+    phone_number = Column(String(20), unique=True, index=True, nullable=True)
+    phone_verified_at = Column(DateTime, nullable=True)
+    # 已验证的恢复邮箱（统一小写存储），未绑定为 NULL。
+    # 注意：不使用 users.email（GitHub 资料字段），那个不代表已验证的恢复邮箱。
+    recovery_email = Column(String(200), unique=True, index=True, nullable=True)
+    email_verified_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)
+
+
+class VerificationChallenge(Base):
+    """一次性验证码挑战：绑定手机 / 绑定邮箱 / 换绑确认 / 找回密码共用。
+
+    每条记录绑定「用户 + 用途 + 渠道 + 接收地址」，token 随机且一次性。
+    邮箱验证码由本站生成，库里只存 HMAC（不存明文）；短信验证码由阿里云
+    短信认证服务生成和核验，这里只记录挑战生命周期（有效期 / 尝试次数 / 消费状态）。
+    重新发送会先作废该用户同用途同渠道的旧挑战，旧验证码随即失效。
+    """
+
+    __tablename__ = "verification_challenges"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # 随机挑战令牌（URL 安全随机串），返回给前端，校验时原样带回
+    token = Column(String(64), unique=True, index=True, nullable=False)
+    user_id = Column(Integer, nullable=False, index=True)  # 只关联已存在的用户
+    purpose = Column(String(30), nullable=False)  # bind_phone / bind_email / rebind_confirm / reset_phone / reset_email
+    channel = Column(String(10), nullable=False)  # sms / email
+    target = Column(String(200), nullable=False)  # 归一后的手机号或小写邮箱
+    code_hash = Column(String(64), nullable=True)  # 仅邮箱渠道：HMAC(密钥, token+target+code)
+    attempts = Column(Integer, default=0, nullable=False)  # 已尝试验证次数
+    created_at = Column(DateTime, default=utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    consumed_at = Column(DateTime, nullable=True, index=True)  # 已消费标记，NULL 表示可用
 
 
 class NoteSection(Base):

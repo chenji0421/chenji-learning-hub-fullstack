@@ -46,17 +46,31 @@ def role_for_user(user: User) -> str:
 
 
 def create_access_token(user: User) -> str:
-    """为登录用户签发 JWT，payload 带 role（前端展示用）和 jti（登出吊销用）。"""
+    """为登录用户签发 JWT，payload 带 role（前端展示用）和 jti（登出吊销用）。
+
+    ep 是用户的会话代次（users.session_epoch）：重置 / 修改密码时数据库里的值 +1，
+    旧 token 的 ep 对不上就会被拒绝。相比内存版 jti 黑名单，这个失效状态存在库里，
+    服务重启后依然生效。
+    """
     now = datetime.utcnow()
     payload = {
         "sub": str(user.id),
         "username": user.username,
         "role": role_for_user(user),
         "jti": uuid.uuid4().hex,
+        "ep": int(user.session_epoch or 0),
         "iat": now,
         "exp": now + timedelta(minutes=settings.auth_expire_minutes),
     }
     return jwt.encode(payload, settings.auth_secret, algorithm=settings.auth_algorithm)
+
+
+def _epoch_matches(payload: dict, user: User) -> bool:
+    """token 里的会话代次是否仍与用户当前代次一致。"""
+    try:
+        return int(payload.get("ep", 0)) == int(user.session_epoch or 0)
+    except (TypeError, ValueError):
+        return False
 
 
 # ---------------- 会话 Cookie ----------------
@@ -117,7 +131,10 @@ def _user_from_request(request: Request, db: Session) -> User | None:
         user_id = int(payload.get("sub", 0))
     except (TypeError, ValueError):
         return None
-    return db.get(User, user_id)
+    user = db.get(User, user_id)
+    if user is None or not _epoch_matches(payload, user):
+        return None
+    return user
 
 
 def get_current_user(
@@ -144,6 +161,12 @@ def get_current_user(
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在"
+        )
+    if not _epoch_matches(payload, user):
+        # 密码被重置 / 修改过：这个旧会话已经作废
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录已失效，请重新登录",
         )
     return user
 

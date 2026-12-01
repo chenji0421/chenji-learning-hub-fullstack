@@ -7,10 +7,22 @@
     POST /api/auth/change-password 修改密码，需要当前密码
     POST /api/auth/set-password    首次设置本地密码（仅 password_hash 为 NULL 的账号）
 
+账号安全 · 手机 / QQ 邮箱绑定（需登录 + 当前密码）：
+    GET  /api/auth/security/availability        短信 / 邮件服务是否可用
+    POST /api/auth/security/phone/send          发送绑定 / 换绑手机验证码
+    POST /api/auth/security/phone/confirm       校验验证码，完成绑定 / 换绑
+    POST /api/auth/security/email/send          发送绑定 / 换绑邮箱验证码
+    POST /api/auth/security/email/confirm       校验验证码，完成绑定 / 换绑
+
+忘记密码（未登录）：
+    POST /api/auth/password-recovery/send       给「已绑定」的手机 / 邮箱发验证码
+    POST /api/auth/password-recovery/confirm    验证码 + 新密码，重置并吊销旧会话
+
 GitHub OAuth（迁移期保留，之后整体删除）：
     GET  /api/auth/github/start
     GET  /api/auth/github/callback
 """
+import secrets
 import time
 from urllib.parse import urlparse
 
@@ -18,21 +30,33 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import auth as auth_service
-from app import security
+from app import security, verification
 from app.config import settings
 from app.database import get_db
-from app.models import User
+from app.models import User, utcnow
 from app.schemas import (
+    BindSendResponse,
     ChangePasswordRequest,
+    EmailBindConfirmRequest,
+    EmailBindSendRequest,
     LoginRequest,
     LoginResponse,
     LogoutResponse,
+    PhoneBindConfirmRequest,
+    PhoneBindSendRequest,
+    RecoveryConfirmRequest,
+    RecoverySendRequest,
+    RecoverySendResponse,
+    SecurityAvailability,
     SetPasswordRequest,
     UserRead,
 )
+from app.services import email as email_service
+from app.services import sms as sms_service
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -152,6 +176,13 @@ def _user_read(user: User) -> UserRead:
         is_admin=user.is_admin,
         # 只把「有没有本地密码」这个布尔值给前端，password_hash 不出服务端
         has_password=bool(user.password_hash),
+        # 联系方式只给脱敏形式与是否已绑定，完整号码不出服务端
+        phone_masked=verification.mask_phone(user.phone_number),
+        phone_bound=bool(user.phone_verified_at and user.phone_number),
+        recovery_email_masked=verification.mask_email(
+            user.recovery_email if user.email_verified_at else None
+        ),
+        email_bound=bool(user.email_verified_at and user.recovery_email),
     )
 
 
@@ -248,6 +279,11 @@ def change_password(
         )
 
     user.password_hash = security.hash_password(payload.new_password)
+    # 会话代次 +1：所有旧 token（包括别处已登录的浏览器）立即失效。
+    # 这个值在数据库里，进程重启后依然有效。
+    user.session_epoch = int(user.session_epoch or 0) + 1
+    # 改密后此前发出的绑定 / 找回验证码挑战一并作废，不能继续被使用
+    verification.invalidate_user_challenges(db, user.id)
     db.commit()
 
     # 换密码等于换会话：旧 Cookie 里的凭证立即吊销，重新发一个新的，
@@ -302,7 +338,10 @@ def set_password(
     result = db.execute(
         update(User)
         .where(User.id == user_id, User.password_hash.is_(None))
-        .values(password_hash=security.hash_password(payload.new_password))
+        .values(
+            password_hash=security.hash_password(payload.new_password),
+            session_epoch=User.session_epoch + 1,
+        )
         .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:
@@ -311,12 +350,709 @@ def set_password(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="该账号已设置本地密码，请使用「修改密码」并输入当前密码",
         )
+    # 设置密码同样让此前发出的验证码挑战失效
+    verification.invalidate_user_challenges(db, user_id)
     db.commit()
+    db.refresh(user)  # 拿到新的 session_epoch，新 token 才会被认可
 
     # 设置密码同样算换会话：吊销旧凭证、重发一个新的，
     # 顺带把 Cookie 里的身份信息刷新到最新状态。
     auth_service.revoke_session(request)
     auth_service.set_session_cookie(response, auth_service.create_access_token(user))
+    return LogoutResponse(ok=True)
+
+
+# ---------------- 账号安全 · 手机 / QQ 邮箱绑定 ----------------
+
+SMS = verification.CHANNEL_SMS
+EMAIL = verification.CHANNEL_EMAIL
+
+
+def _verified_contact(user: User | None, channel: str) -> str | None:
+    """该用户在这个渠道上「已验证」的联系方式；没有返回 None。
+
+    只认 phone_verified_at / email_verified_at 都非空的绑定，绝不把
+    GitHub 资料里的 email 当成已验证的恢复邮箱。
+    """
+    if user is None:
+        return None
+    if channel == SMS and user.phone_verified_at and user.phone_number:
+        return user.phone_number
+    if channel == EMAIL and user.email_verified_at and user.recovery_email:
+        return user.recovery_email
+    return None
+
+
+def _existing_contact_proof(
+    user: User, new_channel: str, new_target: str
+) -> tuple[str, str] | None:
+    """换绑时还需要的「已有可信验证方式」：返回 (渠道, 旧联系方式)。
+
+    账号已有另一个已验证联系方式时，必须先向它发一次验证码确认，
+    防止有人只盗用了登录会话就悄悄换掉找回密码的渠道（首次绑定无需）。
+
+    优先选**另一渠道**的已验证联系方式：这样即使旧同渠道号码已不可用，
+    也还能通过邮箱（或手机）完成换绑；没有另一渠道时才回退到同渠道旧号码。
+    """
+    candidates: list[tuple[str, str]] = []
+    if user.phone_verified_at and user.phone_number and user.phone_number != new_target:
+        candidates.append((SMS, user.phone_number))
+    if (
+        user.email_verified_at
+        and user.recovery_email
+        and user.recovery_email != new_target
+    ):
+        candidates.append((EMAIL, user.recovery_email))
+    for candidate in candidates:
+        if candidate[0] != new_channel:
+            return candidate
+    return candidates[0] if candidates else None
+
+
+def _require_current_password(user: User, password: str) -> None:
+    if not user.password_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请先设置本地登录密码，再进行联系方式绑定",
+        )
+    if not security.verify_password(password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="当前密码不正确"
+        )
+
+
+def _ensure_channel_available(channel: str) -> None:
+    """未配置对应发送服务时明确返回不可用，绝不假装发送成功。"""
+    if channel == SMS and not sms_service.is_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="短信服务暂未开通，手机号验证暂不可用",
+        )
+    if channel == EMAIL and not email_service.is_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="邮件服务暂未配置，邮箱验证暂不可用",
+        )
+
+
+def _prepare_challenge(
+    db: Session, user_id: int, purpose: str, channel: str, target: str
+):
+    """创建挑战；邮箱渠道顺便生成 6 位验证码，只把 HMAC 写进挑战。"""
+    challenge = verification.create_challenge(
+        db, user_id=user_id, purpose=purpose, channel=channel, target=target
+    )
+    code: str | None = None
+    if channel == EMAIL:
+        code = verification.generate_email_code()
+        challenge.code_hash = verification.hash_email_code(
+            challenge.token, target, code
+        )
+    return challenge, code
+
+
+def _deliver(
+    channel: str, target: str, code: str | None, out_id: str | None = None
+) -> None:
+    if channel == SMS:
+        # out_id 让阿里云的「发送」与「核验」对应到同一个挑战
+        sms_service.send_verify_code(target, out_id)
+    else:
+        email_service.send_code_email(target, code or "")
+
+
+def _ensure_bind_send_allowed(
+    request: Request, user: User, target: str
+) -> list[tuple[security.LoginRateLimiter, str]]:
+    """绑定类发送的限速：来源 IP、账号、接收地址分别计数，外加 60 秒冷却与每日上限。"""
+    checks = [
+        (verification.send_ip_limiter, f"ip:{_client_key(request)}"),
+        (verification.send_user_limiter, f"user:{user.id}"),
+        (verification.send_target_limiter, target),
+    ]
+    for limiter, key in checks:
+        if limiter.is_blocked(key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"验证码发送过于频繁，请 {limiter.seconds_until_free(key)} 秒后再试",
+            )
+    wait = verification.resend_wait_seconds(target)
+    if wait > 0:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"验证码发送过于频繁，请 {wait} 秒后再试",
+        )
+    if not verification.send_budget.allow(target):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="今日验证码发送次数已达上限，请明天再试",
+        )
+    return checks
+
+
+def _record_send(checks: list[tuple[security.LoginRateLimiter, str]], target: str) -> None:
+    for limiter, key in checks:
+        limiter.record_failure(key)  # 每个发送事件占一次额度
+    verification.mark_sent(target)
+    # 每日预算已在上方用 send_budget.reserve() 原子占用，这里不重复计数
+
+
+def _check_attempt_limits(request: Request, user_key: str) -> None:
+    keys = [
+        (verification.check_ip_limiter, f"ip:{_client_key(request)}"),
+        (verification.check_user_limiter, user_key),
+    ]
+    for limiter, key in keys:
+        if limiter.is_blocked(key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="验证尝试过于频繁，请稍后再试",
+            )
+
+
+def _record_failed_check(request: Request, user_key: str) -> None:
+    verification.check_ip_limiter.record_failure(f"ip:{_client_key(request)}")
+    verification.check_user_limiter.record_failure(user_key)
+
+
+def _check_code(db: Session, challenge, code: str) -> bool:
+    """核对验证码；错误时累加该挑战的尝试次数（5 次后作废）。"""
+    if challenge.channel == EMAIL:
+        ok = verification.email_code_matches(
+            challenge.token, challenge.target, code, challenge.code_hash
+        )
+        if ok:
+            return True
+        verification.record_failed_attempt(db, challenge)
+        return False
+    try:
+        if sms_service.check_verify_code(challenge.target, code, challenge.token):
+            return True
+    except sms_service.SmsCheckError:
+        return False
+    verification.record_failed_attempt(db, challenge)
+    return False
+
+
+def _bind_send(
+    request: Request,
+    user: User,
+    db: Session,
+    *,
+    channel: str,
+    purpose: str,
+    target: str,
+    masked: str,
+) -> BindSendResponse:
+    """绑定 / 换绑的发送公共逻辑。"""
+    _ensure_channel_available(channel)
+    proof = _existing_contact_proof(user, channel, target)
+    if proof:
+        # 换绑需要旧联系方式配合：旧渠道也得能用，否则明确拒绝
+        _ensure_channel_available(proof[0])
+
+    checks = _ensure_bind_send_allowed(request, user, target)
+    main_challenge, main_code = _prepare_challenge(
+        db, user.id, purpose, channel, target
+    )
+    proof_challenge = None
+    proof_code = None
+    if proof:
+        proof_challenge, proof_code = _prepare_challenge(
+            db, user.id, verification.PURPOSE_REBIND_CONFIRM, proof[0], proof[1]
+        )
+    # 原子占用每日发送额度（并发下也不会一起突破上限）；占用失败就回滚挑战。
+    if not verification.send_budget.reserve(target) or (
+        proof is not None and not verification.send_budget.reserve(proof[1])
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="今日验证码发送次数已达上限，请明天再试",
+        )
+    try:
+        _deliver(channel, target, main_code, main_challenge.token)
+        if proof_challenge is not None:
+            _deliver(
+                proof_challenge.channel,
+                proof_challenge.target,
+                proof_code,
+                proof_challenge.token,
+            )
+    except (sms_service.SmsSendError, email_service.EmailSendError):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="验证码发送失败，请稍后再试",
+        )
+    db.commit()
+    _record_send(checks, target)
+    return BindSendResponse(
+        challenge_token=main_challenge.token,
+        masked_target=masked,
+        requires_existing_code=proof_challenge is not None,
+        existing_challenge_token=(
+            proof_challenge.token if proof_challenge is not None else None
+        ),
+        existing_channel=proof[0] if proof else None,
+        existing_masked=(
+            verification.mask_phone(proof[1])
+            if proof and proof[0] == SMS
+            else verification.mask_email(proof[1]) if proof else None
+        ),
+        expires_in=settings.verify_code_ttl_seconds,
+    )
+
+
+def _bind_confirm(
+    request: Request,
+    user: User,
+    db: Session,
+    *,
+    channel: str,
+    purpose: str,
+    target: str,
+    code: str,
+    token: str,
+    existing_code: str | None,
+    existing_token: str | None,
+    field: str,
+) -> UserRead:
+    """绑定 / 换绑的确认公共逻辑：校验 → 原子消费 → 写回用户。"""
+    _ensure_channel_available(channel)
+    user_key = f"user:{user.id}"
+    _check_attempt_limits(request, user_key)
+
+    challenge = verification.find_challenge(
+        db, token=token, purpose=purpose, channel=channel, target=target
+    )
+    if not verification.is_usable(challenge):
+        _record_failed_check(request, user_key)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="验证码已失效，请重新发送",
+        )
+    if not _check_code(db, challenge, code):
+        _record_failed_check(request, user_key)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="验证码不正确或已失效",
+        )
+
+    proof = _existing_contact_proof(user, channel, target)
+    proof_challenge = None
+    if proof:
+        if not existing_code or not existing_token:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="更换绑定前，需要先验证当前已绑定的联系方式",
+            )
+        proof_challenge = verification.find_challenge(
+            db,
+            token=existing_token,
+            purpose=verification.PURPOSE_REBIND_CONFIRM,
+            channel=proof[0],
+            target=proof[1],
+        )
+        if not verification.is_usable(proof_challenge):
+            _record_failed_check(request, user_key)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="原联系方式的验证已失效，请重新发送",
+            )
+        if not _check_code(db, proof_challenge, existing_code):
+            _record_failed_check(request, user_key)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="原联系方式的验证码不正确或已失效",
+            )
+
+    # 发送后到这里之间，可能已被别的账号抢先绑定：写之前再查一次
+    conflict = (
+        db.query(User)
+        .filter(getattr(User, field) == target, User.id != user.id)
+        .first()
+    )
+    if conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该联系方式已被其他账号绑定",
+        )
+
+    challenge_id = challenge.id
+    proof_id = proof_challenge.id if proof_challenge is not None else None
+    user_id = user.id
+    # 释放 get_current_user / 上面的 SELECT 留下的只读事务，
+    # 避免 SQLite 下「读锁升级写锁」与并发请求互锁。
+    db.commit()
+
+    if not verification.consume_challenge(db, challenge_id):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="验证码已失效，请重新发送",
+        )
+    if proof_id is not None and not verification.consume_challenge(db, proof_id):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="原联系方式的验证已失效，请重新发送",
+        )
+
+    values = {
+        field: target,
+        "phone_verified_at" if field == "phone_number" else "email_verified_at": utcnow(),
+    }
+    try:
+        updated = db.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        if updated.rowcount != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="绑定失败，请稍后再试"
+            )
+        db.commit()
+    except IntegrityError:
+        # 数据库唯一约束兜底：并发争抢同一联系方式时只有一个成功
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该联系方式已被其他账号绑定",
+        )
+
+    db.refresh(user)
+    security.waste_time_like_a_verify()  # 统一响应耗时，弱化「绑定是否成功」侧信道
+    return _user_read(user)
+
+
+@router.get("/security/availability", response_model=SecurityAvailability)
+def security_availability():
+    """给前端探测用：短信 / 邮件服务是否已配置（不泄露任何配置内容）。"""
+    return SecurityAvailability(
+        sms_enabled=sms_service.is_enabled(),
+        email_enabled=email_service.is_enabled(),
+    )
+
+
+@router.post("/security/phone/send", response_model=BindSendResponse)
+def send_phone_bind_code(
+    payload: PhoneBindSendRequest,
+    request: Request,
+    user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """已登录用户绑定 / 更换手机号：先验证当前密码，再发送短信验证码。
+
+    仅填写手机号不算绑定，必须输入收到的验证码才算完成。
+    """
+    _ensure_same_origin(request)
+    _require_current_password(user, payload.current_password)
+    target = verification.normalize_phone(payload.phone)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="手机号格式不正确，请填写中国大陆 11 位手机号",
+        )
+    conflict = (
+        db.query(User)
+        .filter(User.phone_number == target, User.id != user.id)
+        .first()
+    )
+    if conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该手机号已被其他账号绑定",
+        )
+    return _bind_send(
+        request,
+        user,
+        db,
+        channel=SMS,
+        purpose=verification.PURPOSE_BIND_PHONE,
+        target=target,
+        masked=verification.mask_phone(target),
+    )
+
+
+@router.post("/security/phone/confirm", response_model=UserRead)
+def confirm_phone_bind(
+    payload: PhoneBindConfirmRequest,
+    request: Request,
+    user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """校验短信验证码并完成手机号绑定 / 换绑。"""
+    _ensure_same_origin(request)
+    target = verification.normalize_phone(payload.phone)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="手机号格式不正确"
+        )
+    return _bind_confirm(
+        request,
+        user,
+        db,
+        channel=SMS,
+        purpose=verification.PURPOSE_BIND_PHONE,
+        target=target,
+        code=payload.code,
+        token=payload.challenge_token,
+        existing_code=payload.existing_code,
+        existing_token=payload.existing_challenge_token,
+        field="phone_number",
+    )
+
+
+@router.post("/security/email/send", response_model=BindSendResponse)
+def send_email_bind_code(
+    payload: EmailBindSendRequest,
+    request: Request,
+    user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """已登录用户绑定 / 更换 QQ 邮箱：先验证当前密码，再发送邮箱验证码。"""
+    _ensure_same_origin(request)
+    _require_current_password(user, payload.current_password)
+    target = verification.normalize_email(payload.email)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="邮箱地址格式不正确"
+        )
+    conflict = (
+        db.query(User)
+        .filter(User.recovery_email == target, User.id != user.id)
+        .first()
+    )
+    if conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该邮箱已被其他账号绑定",
+        )
+    return _bind_send(
+        request,
+        user,
+        db,
+        channel=EMAIL,
+        purpose=verification.PURPOSE_BIND_EMAIL,
+        target=target,
+        masked=verification.mask_email(target),
+    )
+
+
+@router.post("/security/email/confirm", response_model=UserRead)
+def confirm_email_bind(
+    payload: EmailBindConfirmRequest,
+    request: Request,
+    user: User = Depends(auth_service.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """校验邮箱验证码并完成邮箱绑定 / 换绑。"""
+    _ensure_same_origin(request)
+    target = verification.normalize_email(payload.email)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="邮箱地址格式不正确"
+        )
+    return _bind_confirm(
+        request,
+        user,
+        db,
+        channel=EMAIL,
+        purpose=verification.PURPOSE_BIND_EMAIL,
+        target=target,
+        code=payload.code,
+        token=payload.challenge_token,
+        existing_code=payload.existing_code,
+        existing_token=payload.existing_challenge_token,
+        field="recovery_email",
+    )
+
+
+# ---------------- 忘记密码（短信 / 邮箱验证码） ----------------
+
+
+def _recovery_error() -> HTTPException:
+    """账号不存在 / 联系方式不匹配 / 验证码错误 → 统一提示，避免枚举与试探。"""
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST, detail="账号或验证码无效"
+    )
+
+
+def _find_user_by_username(db: Session, username: str) -> User | None:
+    return (
+        db.query(User)
+        .filter(func.lower(User.username) == username.strip().lower())
+        .first()
+    )
+
+
+@router.post("/password-recovery/send", response_model=RecoverySendResponse)
+def send_password_recovery_code(
+    payload: RecoverySendRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """忘记密码第一步：把验证码发到「该账号已验证绑定的」手机 / 邮箱。
+
+    未登录接口。安全边界：
+      * 接收地址永远取自数据库里已验证的绑定，绝不采用请求里临时指定的地址
+      * 账号不存在时返回与「已发送」完全相同的响应，避免枚举账号
+      * 限速按来源 IP + 账号名；同一地址 60 秒冷却、每日上限静默生效
+    """
+    _ensure_channel_available(payload.channel)
+    username = payload.username.strip()
+    user_key = f"user:{username.lower()}"
+    ip_key = f"ip:{_client_key(request)}"
+    for limiter, key in (
+        (verification.send_ip_limiter, ip_key),
+        (verification.send_user_limiter, user_key),
+    ):
+        if limiter.is_blocked(key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"发送过于频繁，请 {limiter.seconds_until_free(key)} 秒后再试",
+            )
+    verification.send_ip_limiter.record_failure(ip_key)
+    verification.send_user_limiter.record_failure(user_key)
+
+    user = _find_user_by_username(db, username)
+    target = _verified_contact(user, payload.channel)
+
+    # 账号不存在 / 未绑定 / 处于冷却或超预算：一律返回同样的「已受理」形态，
+    # 生成一个不会命中任何挑战的随机 token，校验阶段统一失败。
+    if not target:
+        return RecoverySendResponse(challenge_token=secrets.token_urlsafe(24))
+    if verification.resend_wait_seconds(target) > 0:
+        return RecoverySendResponse(challenge_token=secrets.token_urlsafe(24))
+    # 原子占用每日发送额度；并发请求不会一起突破上限
+    if not verification.send_budget.reserve(target):
+        return RecoverySendResponse(challenge_token=secrets.token_urlsafe(24))
+
+    purpose = (
+        verification.PURPOSE_RESET_PHONE
+        if payload.channel == SMS
+        else verification.PURPOSE_RESET_EMAIL
+    )
+    challenge, code = _prepare_challenge(
+        db, user.id, purpose, payload.channel, target
+    )
+    try:
+        _deliver(payload.channel, target, code, challenge.token)
+    except (sms_service.SmsSendError, email_service.EmailSendError):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="验证码发送失败，请稍后再试",
+        )
+    db.commit()
+    verification.mark_sent(target)
+    return RecoverySendResponse(challenge_token=challenge.token)
+
+
+@router.post("/password-recovery/confirm", response_model=LogoutResponse)
+def confirm_password_recovery(
+    payload: RecoveryConfirmRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """忘记密码第二步：账号 + 已绑定联系方式 + 验证码 + 新密码 → 重置密码。
+
+    安全边界：
+      * 只按 username 找已存在的用户；不创建用户、不接受 user_id
+      * 联系方式必须等于数据库里「当前已验证绑定」的值（防止被换绑 / 解绑后仍可用旧码）
+      * 验证码一次性：原子消费成功后同一个码无法重放，并发只有一个成功
+      * 成功后写新的 Argon2id 哈希并把 session_epoch +1：所有旧会话立即失效，
+        且该状态存在数据库里，服务重启后仍然失效
+      * 不修改 username / is_admin / github_id / User ID，也不碰业务数据
+      * 账号不存在与验证码错误返回同一条提示，并有按 IP + 账号的限速
+    """
+    username = payload.username.strip()
+    user_key = f"user:{username.lower()}"
+    _check_attempt_limits(request, user_key)
+
+    if payload.new_password != payload.confirm_new_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="两次输入的新密码不一致"
+        )
+
+    user = _find_user_by_username(db, username)
+    target = _verified_contact(user, payload.channel)
+    contact = (
+        verification.normalize_phone(payload.contact)
+        if payload.channel == SMS
+        else verification.normalize_email(payload.contact)
+    )
+    if user is None or not target or not contact or contact != target:
+        security.waste_time_like_a_verify()
+        _record_failed_check(request, user_key)
+        raise _recovery_error()
+
+    purpose = (
+        verification.PURPOSE_RESET_PHONE
+        if payload.channel == SMS
+        else verification.PURPOSE_RESET_EMAIL
+    )
+    challenge = verification.find_challenge(
+        db,
+        token=payload.challenge_token,
+        purpose=purpose,
+        channel=payload.channel,
+        target=target,
+    )
+    if not verification.is_usable(challenge):
+        security.waste_time_like_a_verify()
+        _record_failed_check(request, user_key)
+        raise _recovery_error()
+    if not _check_code(db, challenge, payload.code):
+        _record_failed_check(request, user_key)
+        raise _recovery_error()
+
+    # 先算好新密码哈希（Argon2 较慢），再进写事务
+    new_hash = security.hash_password(payload.new_password)
+    challenge_id = challenge.id
+    user_id = user.id
+    # 释放只读事务，避免 SQLite 读锁升级写锁互锁；条件更新本身仍是原子的
+    db.commit()
+
+    if not verification.consume_challenge(db, challenge_id):
+        db.rollback()
+        _record_failed_check(request, user_key)
+        raise _recovery_error()
+
+    # 只更新密码哈希和会话代次，其他字段一个都不碰。
+    # 条件里再次确认该联系方式此刻仍属于这个用户且未被解绑：
+    # 若在读码到写库之间被换绑/解绑，rowcount=0，统一按失败处理。
+    condition = update(User).where(User.id == user_id)
+    if payload.channel == SMS:
+        condition = condition.where(
+            User.phone_number == target, User.phone_verified_at.is_not(None)
+        )
+    else:
+        condition = condition.where(
+            User.recovery_email == target, User.email_verified_at.is_not(None)
+        )
+    updated = db.execute(
+        condition.values(
+            password_hash=new_hash, session_epoch=User.session_epoch + 1
+        ).execution_options(synchronize_session=False)
+    )
+    if updated.rowcount != 1:
+        db.rollback()
+        raise _recovery_error()
+    # 重置成功后，该用户所有尚未消费的验证码挑战一并作废
+    verification.invalidate_user_challenges(db, user_id)
+    db.commit()
+
+    verification.check_ip_limiter.reset(f"ip:{_client_key(request)}")
+    verification.check_user_limiter.reset(user_key)
+
+    # 不给找回流程发登录凭证：用户拿新密码重新登录；顺手清掉浏览器里的旧会话
+    auth_service.clear_session_cookie(response)
     return LogoutResponse(ok=True)
 
 

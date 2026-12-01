@@ -175,6 +175,13 @@ def main() -> int:
         if email:
             user.email = email
         user.password_hash = hash_password(password)
+        # CLI 重置同样是「换密码」：会话代次 +1，让旧 token 立即失效。
+        # 该值存在数据库里，服务重启后依然有效。
+        user.session_epoch = int(user.session_epoch or 0) + 1
+        # 顺带作废该用户尚未消费的验证码挑战，避免旧验证码在重置后继续可用。
+        from app import verification  # 延迟导入，避免脚本顶部无谓依赖
+
+        verification.invalidate_user_challenges(db, user.id)
 
         if not user.is_admin:
             answer = input("该账号目前不是管理员，是否设为管理员？[y/N] ").strip().lower()

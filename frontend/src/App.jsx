@@ -13,6 +13,7 @@ import Changelog from "./pages/Changelog.jsx";
 import Game from "./pages/Game.jsx";
 import Account from "./pages/Account.jsx";
 import Login from "./pages/Login.jsx";
+import ForgotPassword from "./pages/ForgotPassword.jsx";
 import Admin from "./pages/Admin.jsx";
 import MiniPlayer from "./components/MiniPlayer.jsx";
 import { MusicPlayerProvider } from "./context/MusicPlayerContext.jsx";
@@ -121,6 +122,8 @@ export default function App() {
     page = <Account user={user} onLogout={handleLogout} />;
   } else if (route === "login") {
     page = <Login />;
+  } else if (route === "forgot") {
+    page = <ForgotPassword />;
   } else if (route === "admin") {
     page = <Admin user={user} authReady={authReady} />;
   } else {

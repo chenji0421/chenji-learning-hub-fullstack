@@ -469,13 +469,126 @@ class SetPasswordRequest(BaseModel):
     confirm_new_password: str = Field(..., min_length=1, description="确认新密码")
 
 
+# ---------------- 账号安全：手机 / 邮箱绑定与验证码 ----------------
+
+# 验证码渠道：短信 / 邮件
+VerifyChannel = Literal["sms", "email"]
+
+
+class SecurityAvailability(BaseModel):
+    """当前站点有哪些找回方式可用（前端据此禁用不可用入口）。"""
+
+    sms_enabled: bool = False
+    email_enabled: bool = False
+
+
+class PhoneBindSendRequest(BaseModel):
+    """发送绑定/换绑手机验证码：必须先验证当前密码。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, description="当前密码")
+    phone: str = Field(..., min_length=3, max_length=30, description="中国大陆手机号")
+
+
+class EmailBindSendRequest(BaseModel):
+    """发送绑定/换绑邮箱验证码：必须先验证当前密码。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, description="当前密码")
+    email: str = Field(..., min_length=3, max_length=200, description="邮箱地址")
+
+
+class BindSendResponse(BaseModel):
+    """验证码已发送：challenge_token 用于后续确认；联系方式只返回脱敏形式。
+
+    requires_existing_code 为真时说明该账号已有其他已验证联系方式，
+    换绑还需要向旧联系方式再发送一次验证码，确认 existing_challenge_token。
+    """
+
+    challenge_token: str
+    masked_target: str
+    requires_existing_code: bool = False
+    existing_challenge_token: str | None = None
+    existing_channel: str | None = None
+    existing_masked: str | None = None
+    expires_in: int
+
+
+class PhoneBindConfirmRequest(BaseModel):
+    """确认绑定手机：验证码 + 挑战 token；换绑时还需旧联系方式验证码。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(..., min_length=3, max_length=30)
+    code: str = Field(..., min_length=4, max_length=10)
+    challenge_token: str = Field(..., min_length=8, max_length=64)
+    existing_code: str | None = Field(None, max_length=10)
+    existing_challenge_token: str | None = Field(None, max_length=64)
+
+
+class EmailBindConfirmRequest(BaseModel):
+    """确认绑定邮箱：验证码 + 挑战 token；换绑时还需旧联系方式验证码。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(..., min_length=3, max_length=200)
+    code: str = Field(..., min_length=4, max_length=10)
+    challenge_token: str = Field(..., min_length=8, max_length=64)
+    existing_code: str | None = Field(None, max_length=10)
+    existing_challenge_token: str | None = Field(None, max_length=64)
+
+
+class RecoverySendRequest(BaseModel):
+    """忘记密码：向「该账号已绑定的」手机 / 邮箱发送验证码。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: RequiredNonEmpty = Field(..., description="登录账号（用户名），大小写不敏感")
+    channel: VerifyChannel
+
+
+class RecoverySendResponse(BaseModel):
+    """统一响应：无论账号是否存在都返回同一种形态，避免枚举账号。"""
+
+    ok: bool = True
+    challenge_token: str
+
+
+class RecoveryConfirmRequest(BaseModel):
+    """忘记密码：账号 + 已绑定联系方式 + 验证码 + 新密码。
+
+    未登录接口：不接受 user_id，不能改 username / is_admin / github_id，
+    也不会创建新用户。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    username: RequiredNonEmpty = Field(..., description="登录账号（用户名），大小写不敏感")
+    channel: VerifyChannel
+    contact: RequiredNonEmpty = Field(..., description="已绑定的手机号或邮箱")
+    code: str = Field(..., min_length=4, max_length=10)
+    challenge_token: str = Field(..., min_length=8, max_length=64)
+    new_password: str = Field(
+        ...,
+        min_length=PASSWORD_MIN_LENGTH,
+        max_length=PASSWORD_MAX_LENGTH,
+        description=f"新密码，至少 {PASSWORD_MIN_LENGTH} 位",
+    )
+    confirm_new_password: str = Field(..., min_length=1, description="确认新密码")
+
+
 class UserRead(BaseModel):
     """返回给前端的当前用户信息。
 
     不含 github_id、更不含 password_hash——前端只需要身份与权限。
-    email 是可选的资料字段（本地登录不依赖它，仅留给将来找回密码用），可为空。
+    email 是可选的资料字段（本地登录不依赖它），可为空。
     has_password 只暴露一个布尔值，前端据此在账号页区分「设置本地密码」和
     「修改密码」两种表单，密码哈希永远不会离开服务端。
+
+    手机号 / 恢复邮箱只返回脱敏形式与「是否已绑定」布尔值，
+    完整号码永远不离开服务端。
     """
 
     model_config = ConfigDict(from_attributes=True)
@@ -488,6 +601,10 @@ class UserRead(BaseModel):
     role: str = "reader"  # admin / reader
     is_admin: bool = False
     has_password: bool = False  # 是否已设置本地密码（仅布尔值，绝不返回 hash）
+    phone_masked: str = ""  # 如 138****1234，未绑定为空串
+    phone_bound: bool = False
+    recovery_email_masked: str = ""  # 如 12****89@qq.com，未绑定为空串
+    email_bound: bool = False
 
 
 # ---------------- 学习笔记 ----------------

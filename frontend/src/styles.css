@@ -2358,6 +2358,159 @@ details.tool-card[open] {
   align-self: flex-start;
 }
 
+/* 账号与安全：信息列表 */
+.security-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 12px);
+  overflow: hidden;
+}
+
+.security-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg-subtle);
+}
+
+.security-row + .security-row {
+  border-top: 1px solid var(--border);
+}
+
+.security-label {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.security-value {
+  font-size: 0.95rem;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+/* 绑定 / 换绑面板 */
+.bind-panel {
+  margin-top: var(--sp-5);
+  padding: var(--sp-5);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 12px);
+}
+
+.bind-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: var(--sp-4);
+}
+
+.bind-panel-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.bind-sent {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+
+.bind-warn {
+  padding: 10px 14px;
+  background: var(--warning-soft);
+  border: 1px solid rgba(154, 103, 0, 0.25);
+  border-radius: 10px;
+  font-size: 0.84rem;
+  line-height: 1.7;
+  color: var(--warning);
+}
+
+.bind-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 找回密码：渠道切换 + 验证码行 */
+.login-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: var(--sp-4);
+}
+
+.login-tabs button {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.login-tabs button.active {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: rgba(46, 125, 103, 0.08);
+}
+
+.login-tabs button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  text-decoration: line-through;
+}
+
+.code-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.code-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.code-row .btn {
+  white-space: nowrap;
+}
+
+.login-forgot {
+  margin: -4px 0 var(--sp-3);
+  text-align: right;
+  font-size: 0.88rem;
+}
+
+.login-forgot a {
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.login-forgot a:hover {
+  text-decoration: underline;
+}
+
+.login-hint {
+  font-size: 0.84rem;
+  line-height: 1.7;
+}
+
+@media (max-width: 560px) {
+  .security-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 /* ============================================================
    移动端：收起按钮与主题切换的适配
    ============================================================ */

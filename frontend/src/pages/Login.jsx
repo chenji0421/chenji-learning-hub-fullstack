@@ -99,6 +99,10 @@ export default function Login() {
           </button>
         </form>
 
+        <p className="login-forgot">
+          <a href="#/forgot">忘记密码？用手机或邮箱验证码找回</a>
+        </p>
+
         <ul className="login-feature-list">
           <li>✅ 登录后可进入管理后台写文章</li>
           <li>✅ 可维护每天的计划</li>

@@ -19,7 +19,7 @@
 
 | 模块 | 说明 |
 |---|---|
-| **本地登录** | 账号（用户名）+ 密码登录，账号存本站数据库，密码用 Argon2id 哈希；登录凭证放 HttpOnly Cookie。不依赖 GitHub 等第三方服务 |
+| **本地登录** | 账号（用户名）+ 密码登录，账号存本站数据库，密码用 Argon2id 哈希；登录凭证放 HttpOnly Cookie。v1.6.2 起已移除第三方（GitHub OAuth）登录，只保留本站账号体系 |
 | **管理员后台** | 面板化工作台：总览 / 写文章 / 内容库 / 计划管理 / 运维状态；非管理员 / 未登录用户无法进入 |
 | **文章管理** | 新增 / 编辑 / 删除文章，可存草稿或发布；草稿不会出现在访客文章页 |
 | **技术笔记** | 与普通文章共用模型，按分类「技术笔记 / 笔记」归入独立中心 |
@@ -132,7 +132,7 @@ chenji-learning-hub-fullstack/
 │   └── SERVER_DEPLOY.md
 ├── docs/                     # 维护文档
 │   ├── README.md             # 文档导航
-│   └── guides/               # 6 篇指南（GitHub 登录、自动部署、云部署、数据库、备份恢复、运维）
+│   └── guides/               # 6 篇指南（账号登录与安全、自动部署、云部署、数据库、备份恢复、运维）
 ├── scripts/                  # 数据备份 / 恢复脚本
 │   ├── backup_db.py          # 备份 chenji_hub.db 到 backups/
 │   └── restore_db.py         # 从 backups/ 恢复数据库
@@ -156,14 +156,11 @@ chenji-learning-hub-fullstack/
 - **Python** 3.10+（后端，代码用了 `str | None` 等新语法）
 - 也可以用 [uv](https://docs.astral.sh/uv/) 管理 Python：`uv venv --python 3.12`
 
-### 1. 创建 GitHub OAuth App（可选，迁移期备用）
+### 1. 登录方式（无需第三方配置）
 
-> 登录已经不依赖 GitHub，**本地开发可以直接跳过这一步**。只有想保留「使用 GitHub 登录」这个备用入口时才需要配。`.env` 里留空时，登录页会自动隐藏该入口。
+本站只使用「账号 + 密码」登录，**不需要创建任何第三方 OAuth 应用**。v1.6.2 起 GitHub 登录入口已移除。
 
-1. 打开 GitHub → Settings → Developer settings → OAuth Apps → **New OAuth App**
-2. Homepage URL：`http://localhost:5173`
-3. Authorization callback URL：`http://localhost:8000/api/auth/github/callback`
-4. 创建后记下 **Client ID** 和 **Client Secret**
+首次登录前，用 `backend/scripts/set_local_password.py` 给目标账号设置密码（见下方的启动步骤）。
 
 ### 2. 配置环境变量
 
@@ -294,12 +291,9 @@ python scripts/restore_db.py --backup chenji_hub_20260809_203000.db --yes
 | `COOKIE_SECURE` | 会话 Cookie 是否带 Secure；留空则按 `FRONTEND_URL` 是否 https 自动判断 | （自动） | 可选 |
 | `LOGIN_MAX_ATTEMPTS` | 登录限速：窗口期内允许的失败次数 | `5` | 可选 |
 | `LOGIN_WINDOW_SECONDS` | 登录限速窗口（秒） | `300` | 可选 |
-| `ADMIN_GITHUB_LOGIN` | **迁移期保留**：升级时用它把老账号标记为 `is_admin`，之后权限只看数据库字段 | `chenji0421` | 可选 |
-| `FRONTEND_URL` | 前端地址，用于 GitHub 回调跳转、Cookie Secure 判断和 CORS 白名单 | `http://localhost:5173` | 可选 |
+| `ADMIN_GITHUB_LOGIN` | **遗留配置**：升级时用它把老账号标记为 `is_admin`，CLI 脚本也靠它定位账号；之后权限只看数据库字段 | `chenji0421` | 可选 |
+| `FRONTEND_URL` | 前端地址，用于 Cookie Secure 判断和 CORS 白名单 | `http://localhost:5173` | 可选 |
 | `DATABASE_URL` | 数据库连接串，第一版用 SQLite | `sqlite:///./chenji_hub.db` | 可选 |
-| `GITHUB_CLIENT_ID` | GitHub OAuth App 的 Client ID（**可选**，仅备用登录入口） | 空 | 可选 |
-| `GITHUB_CLIENT_SECRET` | GitHub OAuth App 的 Client Secret（**可选**），**不要泄露** | 空 | 可选 |
-| `GITHUB_OAUTH_CALLBACK_URL` | OAuth 回调地址，启用备用入口时须与 GitHub App 里填的一致 | `http://localhost:8000/api/auth/github/callback` | 可选 |
 
 ---
 
@@ -320,7 +314,7 @@ python scripts/restore_db.py --backup chenji_hub_20260809_203000.db --yes
 | 查看文章 / 计划 | ✅（文章仅已发布） | ✅（含草稿） |
 | 新增 / 编辑 / 删除文章、计划 | ❌ | ✅ |
 
-判断依据是数据库里该账号的 `is_admin` 字段，与 GitHub 用户名无关。
+判断依据是数据库里该账号的 `is_admin` 字段，与用户名或任何第三方账号无关。
 老版本按 `ADMIN_GITHUB_LOGIN` 判定管理员，升级时会有一次自动迁移，
 把对应账号标记为 `is_admin`（不改 id、不改任何业务数据），之后就只看这个字段了。
 
@@ -335,8 +329,6 @@ python scripts/restore_db.py --backup chenji_hub_20260809_203000.db --yes
 | GET | `/api/auth/me` | 当前登录用户（含 role / is_admin） | 登录 |
 | POST | `/api/auth/logout` | 登出，吊销当前凭证并清 Cookie | 公开（幂等） |
 | POST | `/api/auth/change-password` | 修改密码（需当前密码，改完旧密码失效） | 登录 |
-| GET | `/api/auth/github/start` | 获取 GitHub 授权地址（备用入口） | 公开 |
-| GET | `/api/auth/github/callback` | GitHub 回调，写 HttpOnly Cookie（备用入口） | 公开 |
 | GET | `/api/articles` | 文章列表（管理员登录后可见全部含草稿，访客仅已发布） | 公开 |
 | GET | `/api/articles/{id}` | 文章详情（草稿仅管理员可见） | 公开 |
 | POST | `/api/admin/articles` | 新增文章 | 管理员 |
@@ -384,17 +376,10 @@ GitHub Pages 只托管**静态文件**，而这个全栈项目需要一个常驻
 
 项目已带好部署配置文件：`render.yaml`（后端 Web 服务 + PostgreSQL 数据库）和 `frontend/vercel.json`（指定前端目录与构建命令）。
 
-### 第 1 步：创建线上版 GitHub OAuth App（可选，迁移期备用）
+### 第 1 步：准备管理员账号（无需第三方登录）
 
-> 登录已不依赖 GitHub，**这一步可以直接跳过**。只有想保留备用登录入口时才配。真正的首次登录靠部署后执行 `set_local_password.py` 给已有账号设置密码。
-
-在 GitHub → Settings → Developer settings → OAuth Apps 新建（或编辑现有）：
-
-- **Homepage URL**：`https://<你的前端域名>.vercel.app`
-- **Authorization callback URL**：`https://<你的后端域名>.onrender.com/api/auth/github/callback`
-- 记下 **Client ID** 和 **Client Secret**
-
-> 域名要等下面部署完才知道，可以先占位，第 5 步再回填。
+v1.6.2 起登录只使用本站账号 + 密码，**不需要创建 GitHub OAuth App**。部署完成后执行
+`set_local_password.py` 给已有账号设置密码，之后用「用户名 + 密码」登录即可；忘记密码时可用已绑定的 QQ 邮箱验证码找回。
 
 ### 第 2 步：部署后端到 Render
 
@@ -402,7 +387,7 @@ GitHub Pages 只托管**静态文件**，而这个全栈项目需要一个常驻
 
 1. Render 控制台 → **New → Blueprint**
 2. 选择本仓库 → Render 自动读取 `render.yaml`，一次创建后端服务 + PostgreSQL 数据库
-3. 部署完成后在面板填密钥：`GITHUB_CLIENT_ID`、`GITHUB_CLIENT_SECRET`、`AUTH_SECRET`（这三项在 `render.yaml` 里是 `sync: false`）
+3. 部署完成后在面板填密钥：`AUTH_SECRET`（在 `render.yaml` 里是 `sync: false`）
 
 **方式 B：手动**
 
@@ -417,9 +402,7 @@ GitHub Pages 只托管**静态文件**，而这个全栈项目需要一个常驻
 
 | 变量 | 线上值 |
 |---|---|
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 第 1 步 GitHub OAuth App 的密钥 |
-| `GITHUB_OAUTH_CALLBACK_URL` | `https://<后端域名>.onrender.com/api/auth/github/callback` |
-| `ADMIN_GITHUB_LOGIN` | `chenji0421` |
+| `ADMIN_GITHUB_LOGIN` | `chenji0421`（遗留配置，仅用于首次标记管理员 / CLI 定位账号） |
 | `AUTH_SECRET` | 随机长字符串（`openssl rand -hex 32` 生成） |
 | `FRONTEND_URL` | `https://<前端域名>.vercel.app` |
 | `DATABASE_URL` | Render PostgreSQL 连接串（Blueprint 方式自动注入） |
@@ -440,14 +423,13 @@ GitHub Pages 只托管**静态文件**，而这个全栈项目需要一个常驻
 
 部署完成后把实际域名回填：
 
-- GitHub OAuth App 的 **Homepage / Callback URL**
-- Render 后端的 **`FRONTEND_URL`** 和 **`GITHUB_OAUTH_CALLBACK_URL`**（`render.yaml` 里是占位符）
+- Render 后端的 **`FRONTEND_URL`**（`render.yaml` 里是占位符）
 - 改完触发重新部署，让改动生效
 
 ### 验证上线
 
 - 打开 `https://<前端域名>.vercel.app` → 首页显示「后端连接正常」
-- 点「管理 · 登录」→ GitHub 授权 → 跳回 → 进 `/#/admin` 能写文章 / 计划
+- 点「管理 · 登录」→ 用本站账号 + 密码登录 → 进 `/#/admin` 能写文章 / 计划
 - `https://<后端域名>.onrender.com/api/health` 返回 `{"status":"ok",...}`
 
 ---
@@ -455,7 +437,7 @@ GitHub Pages 只托管**静态文件**，而这个全栈项目需要一个常驻
 ## 安全提醒
 
 - **不要把密钥提交到 GitHub**：`.gitignore` 已忽略 `.env`、`.venv`、`node_modules`、`*.db`、`dist`、`backups/`，只有 `.env.example` 模板会被提交
-- `.env` 里的 `GITHUB_CLIENT_SECRET` 和 `AUTH_SECRET` 一旦泄露，要立刻去 GitHub 开发者设置里**吊销并重新生成**
+- `.env` 里的 `AUTH_SECRET`、`SMTP_PASSWORD`、`ALIYUN_ACCESS_KEY_SECRET` 等一旦泄露，要立刻**吊销并重新生成**
 - 部署时一定要把 `AUTH_SECRET` 改成随机长字符串（可用 `openssl rand -hex 32` 生成）
 
 ---

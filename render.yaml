@@ -3,7 +3,8 @@
 # 用法：
 #   1. 在 Render 控制台用「New → Blueprint」导入本仓库，render.yaml 会被自动识别
 #   2. 有 sync: false 的变量（密钥）需要部署后在 Render 面板手动填真实值
-#   3. 部署完成后，把实际生成的后端/前端域名回填到 GITHUB_OAUTH_CALLBACK_URL 和 FRONTEND_URL
+#   3. 部署完成后，把实际生成的前端域名回填到 FRONTEND_URL
+#   注：v1.6.2 起已移除 GitHub OAuth 登录，不再需要任何 OAuth 变量
 #
 # 不写任何真实密钥进仓库。
 
@@ -17,14 +18,8 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
-      - key: GITHUB_CLIENT_ID
-        sync: false # 在 Render 面板填 GitHub OAuth App 的 Client ID
-      - key: GITHUB_CLIENT_SECRET
-        sync: false # 在 Render 面板填 Client Secret，绝不要写进仓库
-      - key: GITHUB_OAUTH_CALLBACK_URL
-        value: https://your-backend.onrender.com/api/auth/github/callback # 部署后改成真实后端地址
       - key: ADMIN_GITHUB_LOGIN
-        value: chenji0421
+        value: chenji0421 # 遗留配置：仅用于首次标记管理员 / CLI 定位账号
       - key: AUTH_SECRET
         sync: false # 在 Render 面板生成随机长字符串（openssl rand -hex 32）
       - key: AUTH_EXPIRE_MINUTES

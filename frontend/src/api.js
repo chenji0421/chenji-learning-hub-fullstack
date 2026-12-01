@@ -54,7 +54,7 @@ export const api = {
   // 健康检查
   health: () => request("/api/health"),
 
-  // 认证（本站账号 + 密码为主；GitHub 仅作迁移期备用入口）
+  // 认证（本站账号 + 密码；v1.6.2 起不再提供 GitHub OAuth 登录）
   login: (username, password) =>
     request("/api/auth/login", {
       method: "POST",
@@ -65,7 +65,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  // 首次设置本地密码：只对还没有本地密码的账号（例如老的 GitHub 账号）可用，
+  // 首次设置本地密码：只对还没有本地密码的迁移期遗留账号可用，
   // 不需要当前密码。后端会在 password_hash 已存在时拒绝，前端拿不到 hash。
   setPassword: (payload) =>
     request("/api/auth/set-password", {
@@ -107,13 +107,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  // GitHub 备用入口是否可用：页面加载只查这个，不生成 OAuth state
-  githubStatus: () => request("/api/auth/github/status"),
-  // 用户点击时才调用：生成一次性 state 并拿到授权地址，由浏览器跳转过去
-  githubLoginUrl: async () => {
-    const data = await request("/api/auth/github/start");
-    return data.authorize_url;
-  },
   me: () => request("/api/auth/me"),
   logout: () => request("/api/auth/logout", { method: "POST" }),
 

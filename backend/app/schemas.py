@@ -429,7 +429,7 @@ class LoginRequest(BaseModel):
     """本地登录：账号 + 密码。
 
     登录账号直接用 users.username（已有字段，不新增 account / login_name 之类
-    的重复字段），因此原来用 GitHub 登录的老账号，设置密码后还是同一个 User。
+    的重复字段），因此历史账号设置密码后还是同一个 User。
     """
 
     username: RequiredNonEmpty = Field(..., description="登录账号（用户名），大小写不敏感")
@@ -452,8 +452,8 @@ class ChangePasswordRequest(BaseModel):
 class SetPasswordRequest(BaseModel):
     """首次设置本地密码：给还没有本地密码的账号补一份。
 
-    用途只有一个——已经通过 GitHub 登录进来、但 password_hash 仍为 NULL 的
-    老账号，第一次给自己设置本地密码。所以这里**不要求当前密码**（它本来就没有）。
+    用途只有一个——password_hash 仍为 NULL 的历史账号，第一次给自己设置本地密码。
+    所以这里**不要求当前密码**（它本来就没有）。
 
     这不是「忘记密码重置」：只能作用于当前登录 session 对应的那个 User，
     且只在 password_hash 为 NULL 时可用；已有密码的账号必须走
@@ -559,7 +559,7 @@ class RecoverySendResponse(BaseModel):
 class RecoveryConfirmRequest(BaseModel):
     """忘记密码：账号 + 已绑定联系方式 + 验证码 + 新密码。
 
-    未登录接口：不接受 user_id，不能改 username / is_admin / github_id，
+    未登录接口：不接受 user_id，不能改 username / is_admin 或历史 github_id，
     也不会创建新用户。
     """
 
@@ -582,7 +582,7 @@ class RecoveryConfirmRequest(BaseModel):
 class UserRead(BaseModel):
     """返回给前端的当前用户信息。
 
-    不含 github_id、更不含 password_hash——前端只需要身份与权限。
+    不含历史 github_id、更不含 password_hash——前端只需要身份与权限。
     email 是可选的资料字段（本地登录不依赖它），可为空。
     has_password 只暴露一个布尔值，前端据此在账号页区分「设置本地密码」和
     「修改密码」两种表单，密码哈希永远不会离开服务端。
@@ -678,12 +678,6 @@ class NoteItemRead(NoteItemBase):
     @field_serializer("created_at", "updated_at")
     def _ser_utc(self, dt: datetime) -> datetime:
         return _utc_aware(dt)
-
-
-class LoginResponse(BaseModel):
-    """GitHub OAuth 入口返回的授权地址（迁移期保留）。"""
-
-    authorize_url: str
 
 
 class LogoutResponse(BaseModel):

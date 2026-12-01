@@ -4,9 +4,32 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.6.2] — 2026-12-01 · 移除 GitHub OAuth 登录
+
+> 在本人已确认「本站账号密码登录可用、QQ 邮箱真实验证码接收与绑定成功、邮箱找回密码可用」后，正式移除 GitHub OAuth 登录入口。本版本只关闭第三方登录通道，不改动现有账号、密码、恢复邮箱与任何历史数据。
+
+### 移除
+- 删除登录页「使用 GitHub 登录（备用）」入口，登录页只保留本站账号 + 密码
+- 删除前端 GitHub OAuth 相关调用与状态处理
+- 删除后端 `/api/auth/github/start`、`/api/auth/github/callback`、`/api/auth/github/status` 路由，以及 OAuth state / PKCE、换取 token、拉取 GitHub 用户资料的认证逻辑
+- 清理 GitHub OAuth 配置项（Client ID / Client Secret / 回调地址）与 Docker Compose 透传；`.env.example` 只保留占位说明
+
+### 保留
+- 保留数据库历史 `github_id` 字段及原有数据，不做破坏性迁移；该字段不再参与任何认证或授权判断
+- 保留 User ID、username、管理员权限（`is_admin`）、`password_hash`、`recovery_email`、`email_verified_at` 与 `session_epoch`
+- 保留本站账号密码登录、修改密码、QQ 邮箱绑定 / 换绑与验证码找回密码
+- 保留手机短信绑定与找回的代码，阿里云短信仍暂未启用
+- 保留 GitHub Actions、代码仓库、DEPLOY Secrets、SMTP Secrets 与现有自动部署流程
+- 保留生产数据库 fail-closed 自动备份机制与既有安全措施（Argon2id、HttpOnly Cookie、登录限速、CSRF 校验、会话代次吊销）
+
+### 未改动
+- 未修改生产账号密码、已绑定邮箱或任何业务数据
+- 未删除 GitHub 仓库、部署密钥、stash 或外部备份
+- 原有文章、计划、笔记、PDF 等数据与接口不受影响
+
 ## [1.6.1] — 2026-12-01 · 手机 / QQ 邮箱绑定与验证码找回密码
 
-> 2026-12-01 正式发布：QQ 邮箱绑定已上线，真实邮件验证码接收与绑定已由本人验证成功；QQ 邮箱找回密码已上线，完整重置流程待本人最终验收；手机短信功能暂未启用。
+> 2026-12-01 正式发布：QQ 邮箱绑定已上线，真实邮件验证码接收与绑定已由本人验证成功；QQ 邮箱找回密码已上线，完整重置流程已由本人实际验收通过；手机短信功能暂未启用。
 
 ### 新增
 - 账号页新增「账号与安全」：显示本站账号、登录密码、手机号码、QQ 邮箱，并支持绑定与更换

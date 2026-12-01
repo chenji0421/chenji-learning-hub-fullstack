@@ -183,12 +183,12 @@ export const TOOLBOX_GROUPS = [
           "① 确认账号（用户名）是该账号本身的 username，例如 chenji0421，大小写不敏感；② 连续输错 5 次会触发限速，等 5 分钟再试；③ 需要重设密码时，在服务器上执行 docker compose exec backend python scripts/set_local_password.py，按提示重新设置。",
       },
       {
-        name: "GitHub 登录失败",
-        what: "点了「使用 GitHub 登录」后没有成功（备用入口）。",
-        when: "点了登录按钮、授权完没有跳回或提示错误时。",
+        name: "验证码收不到",
+        what: "忘记密码时点了发送验证码，但 QQ 邮箱没收到。",
+        when: "点了发送验证码，收件箱里找不到 6 位验证码时。",
         action: "查看检查点",
         detail:
-          "① 检查 GitHub 应用的 OAuth callback 是否填了 https://chenji.felixfu.xyz/api/auth/github/callback；② 检查线上 .env 里的 Client ID 和 Client Secret 是否与 GitHub 应用一致；③ 看后端日志有没有报错。",
+          "① 先在账号页「账号与安全」确认 QQ 邮箱已绑定并显示「已验证」；② 检查 QQ 邮箱的垃圾邮件文件夹；③ 同一地址 60 秒内只能发送一次，稍等再试；④ 验证码有效期 5 分钟，过期需重新发送；⑤ 仍收不到时检查服务器 SMTP 配置与后端日志（不要在日志里打印验证码）。",
       },
       {
         name: "Actions 红叉",

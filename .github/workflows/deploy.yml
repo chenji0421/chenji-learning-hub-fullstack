@@ -94,6 +94,50 @@ jobs:
             -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
             "echo ssh-ok"
 
+      # 切换生产版本前的只读核验：管理员账号必须能完全脱离 GitHub 登录。
+      # 只对当前运行中的容器执行 SELECT 并输出布尔值，不打印密码哈希、邮箱等任何敏感字段；
+      # 任一条件不满足立即以非 0 退出，部署中止，不触碰生产数据与容器。
+      - name: Verify production admin can login without GitHub
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s" <<'REMOTE'
+          set -euo pipefail
+          running="$(docker inspect -f '{{.State.Running}}' chenji_hub_backend 2>/dev/null || true)"
+          if [ "$running" != "true" ]; then
+            echo "chenji_hub_backend is not running; cannot verify admin account before deploy." >&2
+            exit 1
+          fi
+          docker exec -i chenji_hub_backend python - <<'PY'
+          from sqlalchemy import text
+
+          from app.database import engine
+
+          with engine.connect() as conn:
+              row = conn.execute(
+                  text(
+                      "SELECT password_hash, recovery_email, email_verified_at, is_admin "
+                      "FROM users WHERE username = :username"
+                  ),
+                  {"username": "chenji0421"},
+              ).first()
+
+          exists = row is not None
+          has_password = bool(row and row[0])
+          has_verified_recovery_email = bool(row and row[1] and row[2] is not None)
+          is_admin = bool(row and row[3])
+
+          print(f"admin_user_exists={exists}")
+          print(f"admin_user_has_password={has_password}")
+          print(f"admin_user_recovery_email_verified={has_verified_recovery_email}")
+          print(f"admin_user_is_admin={is_admin}")
+
+          if not (exists and has_password and has_verified_recovery_email and is_admin):
+              print("Production admin cannot login independently; aborting deployment.", flush=True)
+              raise SystemExit(1)
+          PY
+          REMOTE
+
       - name: Upload release
         run: |
           scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \

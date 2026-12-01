@@ -92,7 +92,7 @@ export default function Account({ user, onLogout }) {
     }
   };
 
-  // 首次设置本地密码：只对还没有本地密码的账号（如老的 GitHub 账号）显示，
+  // 首次设置本地密码：只对迁移期遗留、尚未设置密码的账号显示，
   // 因此不需要当前密码。成功后通知 App 重新拉取 /me，has_password 变为 true，
   // 表单会自动切换成正常的「修改密码」。
   const handleSetPassword = async (event) => {
@@ -281,7 +281,7 @@ export default function Account({ user, onLogout }) {
       <section className="account-section">
         <h2 className="account-section-title">账号与安全</h2>
         <p className="account-section-sub">
-          绑定手机号和 QQ 邮箱后，忘记密码时可以用短信或邮箱验证码找回，不再依赖 GitHub 或服务器 SSH。
+          绑定手机号和 QQ 邮箱后，忘记密码时可以用短信或邮箱验证码找回，不再依赖第三方账号或服务器 SSH。
         </p>
 
         <div className="security-list">
@@ -513,8 +513,7 @@ export default function Account({ user, onLogout }) {
           <>
             <h2 className="account-section-title">设置本地密码</h2>
             <p className="account-section-sub">
-              当前账号还没有本地密码（之前是通过 GitHub 登录的）。设置之后就能直接用
-              「账号 + 密码」登录本站，不再依赖 GitHub。
+              当前账号还没有设置登录密码。设置之后就能直接用「账号 + 密码」登录本站。
             </p>
             <form className="account-form" onSubmit={handleSetPassword}>
               {newPasswordFields}

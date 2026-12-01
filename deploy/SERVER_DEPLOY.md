@@ -12,8 +12,8 @@ chenji.felixfu.xyz -> 116.62.206.232
 
 ## 首次登录：给已有管理员设置本地密码
 
-登录用本站自己的**账号 + 密码**（账号就是原来的用户名，例如 `chenji0421`），
-**不需要 GitHub**。容器跑起来之后执行：
+登录用本站自己的**账号 + 密码**（账号就是用户名，例如 `chenji0421`），
+不依赖任何第三方账号。容器跑起来之后执行：
 
 ```bash
 cd /opt/chenji-learning-hub
@@ -27,25 +27,11 @@ docker compose exec backend python scripts/set_local_password.py
 3. 用 `getpass` 交互输入密码（输入时不显示，也不会进 shell 历史）
 
 密码至少 8 位，库里只存 Argon2id 哈希，不保存明文。之后忘记密码也用同一个脚本重置。
-邮箱是可选的，脚本会问但可以留空（只作为将来找回密码的资料，登录不需要它）。
+恢复邮箱在登录后的「账号与安全」页绑定，通过 QQ 邮箱验证码验证后才生效；登录本身不需要邮箱。
 
 设好之后打开 https://chenji.felixfu.xyz/#/login 用账号 + 密码登录。
 
 > 数据库里原本没有任何账号时（全新部署），脚本会创建一个新的管理员账号。
-
-## GitHub OAuth（可选，迁移期备用）
-
-> 本地登录已不依赖 GitHub，**不配也能正常登录**。`GITHUB_CLIENT_ID` 留空时，登录页会自动隐藏「使用 GitHub 登录」备用入口。
-
-Create a GitHub OAuth App with:
-
-```text
-Homepage URL:
-https://chenji.felixfu.xyz
-
-Authorization callback URL:
-https://chenji.felixfu.xyz/api/auth/github/callback
-```
 
 ## Server files
 
@@ -59,7 +45,8 @@ cd /opt/chenji-learning-hub
 cp .env.server.example .env
 ```
 
-Fill `.env` with the real GitHub OAuth values and a strong `AUTH_SECRET`.
+Fill `.env` with a strong `AUTH_SECRET` and, if you need email recovery, the QQ SMTP credentials.
+v1.6.2 起已移除 GitHub OAuth，不再需要任何 OAuth 变量。
 
 Generate a secret with:
 

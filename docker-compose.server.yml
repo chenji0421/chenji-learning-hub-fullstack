@@ -6,9 +6,7 @@ services:
     container_name: chenji_hub_backend
     restart: unless-stopped
     environment:
-      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
-      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
-      GITHUB_OAUTH_CALLBACK_URL: ${GITHUB_OAUTH_CALLBACK_URL}
+      # 遗留配置：仅用于首次升级时标记管理员 / CLI 定位账号，与登录方式无关
       ADMIN_GITHUB_LOGIN: ${ADMIN_GITHUB_LOGIN:-chenji0421}
       AUTH_SECRET: ${AUTH_SECRET}
       AUTH_EXPIRE_MINUTES: ${AUTH_EXPIRE_MINUTES:-10080}

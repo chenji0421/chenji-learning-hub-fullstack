@@ -18,9 +18,7 @@
     POST /api/auth/password-recovery/send       给「已绑定」的手机 / 邮箱发验证码
     POST /api/auth/password-recovery/confirm    验证码 + 新密码，重置并吊销旧会话
 
-GitHub OAuth（迁移期保留，之后整体删除）：
-    GET  /api/auth/github/start
-    GET  /api/auth/github/callback
+v1.6.2 起已移除 GitHub OAuth 登录，不再提供 /api/auth/github/* 路由。
 """
 import secrets
 import time
@@ -28,7 +26,6 @@ from urllib.parse import urlparse
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import RedirectResponse
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -44,7 +41,6 @@ from app.schemas import (
     EmailBindConfirmRequest,
     EmailBindSendRequest,
     LoginRequest,
-    LoginResponse,
     LogoutResponse,
     PhoneBindConfirmRequest,
     PhoneBindSendRequest,
@@ -203,8 +199,7 @@ def login(
             detail=f"登录尝试过于频繁，请 {login_limiter.seconds_until_free(key)} 秒后再试",
         )
 
-    # username 大小写不敏感匹配（沿用原本 GitHub 用户名的写法，
-    # 库里存的是注册时的原始大小写，这里做 lower 比较）
+    # username 大小写不敏感匹配（库里存的是注册时的原始大小写，这里做 lower 比较）
     user = (
         db.query(User)
         .filter(func.lower(User.username) == username.lower())
@@ -303,9 +298,9 @@ def set_password(
 ):
     """首次设置本地密码：给还没有本地密码的账号补一份。
 
-    典型场景是老的 GitHub OAuth 账号——它已经能靠 GitHub 登录进来，但
-    password_hash 一直是 NULL，没法用本站账号 + 密码登录。走一次这个接口
-    补上密码，之后就能彻底不依赖 GitHub。
+    典型场景是迁移期遗留的、password_hash 仍为 NULL 的账号（例如更早版本只靠
+    第三方登录建立的账号）。走一次这个接口补上密码，之后就能用本站账号 + 密码登录。
+    v1.6.2 移除 GitHub OAuth 后，正常登录入口只接受已设置密码的账号。
 
     安全边界（全部由服务端强制，不信任前端）：
       * 必须是当前 session 已认证的用户（Depends(get_current_user)）
@@ -372,7 +367,7 @@ def _verified_contact(user: User | None, channel: str) -> str | None:
     """该用户在这个渠道上「已验证」的联系方式；没有返回 None。
 
     只认 phone_verified_at / email_verified_at 都非空的绑定，绝不把
-    GitHub 资料里的 email 当成已验证的恢复邮箱。
+    历史资料字段 users.email 当成已验证的恢复邮箱。
     """
     if user is None:
         return None
@@ -1054,101 +1049,3 @@ def confirm_password_recovery(
     # 不给找回流程发登录凭证：用户拿新密码重新登录；顺手清掉浏览器里的旧会话
     auth_service.clear_session_cookie(response)
     return LogoutResponse(ok=True)
-
-
-# ---------------- GitHub OAuth（迁移期保留） ----------------
-
-
-@router.get("/github/status")
-def github_status():
-    """给前端探测用：只回答「GitHub 备用入口是否可用」，不生成 state。
-
-    页面加载 / React 重渲染只调这个接口；真正开始 OAuth 要等用户点击，
-    这样就不会因为反复渲染而不断生成并覆盖正在进行的 state。
-    """
-    enabled = bool(settings.github_client_id and settings.github_client_secret)
-    return {"enabled": enabled}
-
-
-@router.get("/github/start", response_model=LoginResponse)
-def github_start(response: Response):
-    """用户主动发起 GitHub 登录：生成一次性 state + PKCE，返回授权地址。
-
-    state 同时写进短期 HttpOnly Cookie 以绑定当前浏览器。没配置 GitHub OAuth
-    时返回空字符串，前端备用入口不会展示坏链接。
-    """
-    if not (settings.github_client_id and settings.github_client_secret):
-        return LoginResponse(authorize_url="")
-    state, code_verifier = auth_service.begin_github_oauth()
-    auth_service.set_oauth_state_cookie(response, state)
-    return LoginResponse(
-        authorize_url=auth_service.get_github_authorize_url(state, code_verifier)
-    )
-
-
-@router.get("/github/callback")
-async def github_callback(
-    request: Request,
-    code: str = "",
-    state: str = "",
-    error: str = "",
-    db: Session = Depends(get_db),
-):
-    """GitHub 授权后回跳：**先校验 state**，再换 token / 建用户 / 签 Cookie。
-
-    state 校验必须在交换 token、创建/更新用户、签发登录 Cookie 之前完成：
-      * state 缺失 / 与浏览器 Cookie 不一致 / 服务端不存在 / 已过期 / 已用过 → 拒绝
-      * 校验通过后 state 立即作废（服务端一次性消费），无法重放
-
-    迁移期保障用。不再把 token 拼在跳转地址里，改为和本地登录一样写
-    HttpOnly Cookie，前端不会经手登录凭证。
-    """
-    cookie_state = request.cookies.get(auth_service.OAUTH_STATE_COOKIE, "")
-
-    if error:
-        # 用户在 GitHub 上取消授权 / GitHub 返回错误：清掉 state，平静地回登录页
-        auth_service.discard_github_state(state, cookie_state)
-        redirect = RedirectResponse(url=f"{settings.frontend_url}/#/login")
-        auth_service.clear_oauth_state_cookie(redirect)
-        return redirect
-
-    code_verifier = auth_service.consume_github_state(state, cookie_state)
-    if code_verifier is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="登录状态校验失败，请重新登录",
-        )
-    if not code:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="GitHub 未返回授权码，请重试"
-        )
-
-    try:
-        access_token = await auth_service.exchange_code_for_token(code, code_verifier)
-        github_user = await auth_service.get_github_user(access_token)
-    except Exception:
-        raise HTTPException(status_code=400, detail="GitHub 登录失败，请重试")
-
-    user = (
-        db.query(User).filter(User.github_id == github_user["github_id"]).first()
-    )
-    if user is None:
-        user = User(
-            github_id=github_user["github_id"],
-            username=github_user["username"],
-            name=github_user["name"],
-            avatar_url=github_user["avatar_url"],
-        )
-        db.add(user)
-    else:
-        # 每次登录更新一下资料，避免头像/昵称过期
-        user.username = github_user["username"]
-        user.name = github_user["name"]
-        user.avatar_url = github_user["avatar_url"]
-    db.commit()
-    db.refresh(user)
-
-    redirect = RedirectResponse(url=f"{settings.frontend_url}/#/login")
-    auth_service.set_session_cookie(redirect, auth_service.create_access_token(user))
-    auth_service.clear_oauth_state_cookie(redirect)
-    return redirect

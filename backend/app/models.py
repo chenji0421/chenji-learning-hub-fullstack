@@ -55,11 +55,11 @@ class User(Base):
     password_hash 由管理员用 CLI 脚本（backend/scripts/set_local_password.py）
     初始化，登录全程只查本站数据库，不依赖任何第三方身份服务。
 
-    权限归属这个用户本身（is_admin），不再由 GitHub 用户名推导——
+    权限归属这个用户本身（is_admin），不再按用户名推导——
     这样换了登录方式，管理员依然是同一个 User（id 不变），历史数据不受影响。
 
-    github_id 仅为迁移期兼容保留：老的 GitHub OAuth 账号仍能用它找到同一个
-    User；纯本地账号该字段为 NULL。等 GitHub OAuth 彻底下线后再删掉这一列。
+    github_id 仅为历史数据兼容保留：v1.6.2 起已移除 GitHub OAuth 登录，
+    该字段不再参与任何认证或授权判断，也不删除列、不改动已有数据。
     """
 
     __tablename__ = "users"
@@ -69,9 +69,9 @@ class User(Base):
     email = Column(String(200), unique=True, index=True, nullable=True)
     # Argon2id 哈希，未设置本地密码时为 NULL（此时该账号不能本地登录）
     password_hash = Column(String(255), nullable=True)
-    # 管理员标记。权限属于 User 本身，不依赖 GitHub 用户名
+    # 管理员标记。权限属于 User 本身，不依赖任何第三方账号
     is_admin = Column(Boolean, default=False, nullable=False)
-    # 迁移期保留：GitHub 用户 id，纯本地账号为 NULL
+    # 历史数据兼容字段：不再用于登录，保留原值；纯本地账号为 NULL
     github_id = Column(Integer, unique=True, index=True, nullable=True)
     username = Column(String(100), unique=True, index=True, nullable=False)
     name = Column(String(200), default="")
@@ -84,7 +84,7 @@ class User(Base):
     phone_number = Column(String(20), unique=True, index=True, nullable=True)
     phone_verified_at = Column(DateTime, nullable=True)
     # 已验证的恢复邮箱（统一小写存储），未绑定为 NULL。
-    # 注意：不使用 users.email（GitHub 资料字段），那个不代表已验证的恢复邮箱。
+    # 注意：不使用 users.email（历史资料字段），那个不代表已验证的恢复邮箱。
     recovery_email = Column(String(200), unique=True, index=True, nullable=True)
     email_verified_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)

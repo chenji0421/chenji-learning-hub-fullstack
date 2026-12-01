@@ -14,7 +14,7 @@ pydantic-settings>=2.6.0
 # 文件上传（学习笔记 PDF 等 multipart 表单）
 python-multipart>=0.0.9
 
-# GitHub OAuth 请求
+# 短信服务（阿里云短信认证）HTTP 请求
 httpx>=0.28.0
 
 # JWT 会话

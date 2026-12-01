@@ -6,7 +6,7 @@
 
 | 文档 | 说明 |
 |---|---|
-| [GitHub登录配置指南](./guides/GitHub登录配置指南.md) | 如何创建 GitHub OAuth App、配置回调地址、常见问题 |
+| [账号登录与密码管理指南](./guides/账号登录与密码管理指南.md) | 本站账号密码登录、密码初始化 / 修改、忘记密码与常见问题 |
 | [GitHub自动部署指南](./guides/GitHub自动部署指南.md) | GitHub Actions 自动部署的原理、Secrets 配置与排查 |
 | [云服务器部署指南](./guides/云服务器部署指南.md) | 从零把全栈项目部署到云服务器（Docker + Nginx） |
 | [数据库说明](./guides/数据库说明.md) | 本地 SQLite / 线上 PostgreSQL 的数据结构与连接方式 |

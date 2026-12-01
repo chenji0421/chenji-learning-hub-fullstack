@@ -171,7 +171,7 @@ def _seed_admin_flag() -> None:
 
     迁移期只做一次：原来「用户名等于 ADMIN_GITHUB_LOGIN 才算管理员」的规则，
     现在把权限落到 User 自己身上。之后管理员身份只由 users.is_admin 决定，
-    与 GitHub 用户名无关。
+    与用户名或任何第三方账号无关。
     """
     with engine.begin() as conn:
         conn.execute(

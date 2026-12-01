@@ -76,6 +76,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      # 仓库内测试既覆盖备份/恢复脚本，也覆盖 v1.7.0 接口回归（FastAPI TestClient），
+      # 因此这里必须安装后端依赖；否则会因缺少 fastapi 导入失败。
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
       # 仅使用临时 SQLite / 假 PDF / 假 docker-crontab，不接触任何真实数据。
       - name: Backup and restore regression
         run: python -m unittest discover -s tests -t . -v

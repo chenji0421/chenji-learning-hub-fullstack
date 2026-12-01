@@ -384,10 +384,19 @@ class AboutProfileBase(BaseModel):
     site_usage: list[str] = Field(default_factory=list)
     site_desc: str = ""
     goal_items: list[str] = Field(default_factory=list)
+    # v1.7.0 首页可编辑字段
+    site_title: str = "沉积 Learning Hub"
+    site_subtitle: str = ""
+    avatar_url: str = ""
+    cover_url: str = ""
+    home_markdown: str = ""
+    links: list[dict] = Field(default_factory=list)  # [{label, url}]
+    quick_links: list[dict] = Field(default_factory=list)  # [{label, url}]
+    home_modules: list[dict] = Field(default_factory=list)  # [{key, title, visible, order}]
 
 
 class AboutProfileUpdate(BaseModel):
-    """管理员编辑关于我：所有字段可选，只更新提交的部分。"""
+    """管理员编辑关于我 / 首页：所有字段可选，只更新提交的部分。"""
     kicker: str | None = None
     title: str | None = None
     subtitle: str | None = None
@@ -403,6 +412,14 @@ class AboutProfileUpdate(BaseModel):
     site_usage: list[str] | None = None
     site_desc: str | None = None
     goal_items: list[str] | None = None
+    site_title: str | None = None
+    site_subtitle: str | None = None
+    avatar_url: str | None = None
+    cover_url: str | None = None
+    home_markdown: str | None = None
+    links: list[dict] | None = None
+    quick_links: list[dict] | None = None
+    home_modules: list[dict] | None = None
     is_public: bool | None = None
 
 
@@ -678,6 +695,232 @@ class NoteItemRead(NoteItemBase):
     @field_serializer("created_at", "updated_at")
     def _ser_utc(self, dt: datetime) -> datetime:
         return _utc_aware(dt)
+
+
+# ==================== v1.7.0 个人资料库 ====================
+class LibraryFolderBase(BaseModel):
+    name: str
+    parent_id: int | None = None
+    sort_order: int = 0
+
+
+class LibraryFolderCreate(LibraryFolderBase):
+    pass
+
+
+class LibraryFolderUpdate(BaseModel):
+    name: str | None = None
+    parent_id: int | None = None
+    sort_order: int | None = None
+
+
+class LibraryFolderRead(LibraryFolderBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _ser_utc(self, dt: datetime) -> datetime:
+        return _utc_aware(dt)
+
+
+class LibraryFileRead(BaseModel):
+    """资料库条目（不含服务器内部存储路径 / 内部文件名）。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    kind: str
+    original_name: str
+    mime_type: str
+    ext: str
+    size: int
+    folder_id: int | None = None
+    tags: list[str] = []
+    note: str = ""
+    link_url: str = ""
+    is_favorite: bool = False
+    is_public: bool = False
+    is_deleted: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _ser_utc(self, dt: datetime) -> datetime:
+        return _utc_aware(dt)
+
+
+class LibraryFileUpdate(BaseModel):
+    original_name: str | None = None
+    folder_id: int | None = None
+    tags: list[str] | None = None
+    note: str | None = None
+    is_favorite: bool | None = None
+    is_public: bool | None = None
+
+
+class LibraryLinkCreate(BaseModel):
+    """保存网络资源链接到资料库。"""
+
+    original_name: str
+    link_url: str
+    folder_id: int | None = None
+    tags: list[str] = []
+    note: str = ""
+    is_public: bool = False
+
+
+# ==================== v1.7.0 统一知识笔记 ====================
+class KnowledgeNoteBase(BaseModel):
+    title: str
+    summary: str = ""
+    content: str = ""
+    folder: str = ""
+    tags: list[str] = []
+    is_public: bool = False
+
+
+class KnowledgeNoteCreate(KnowledgeNoteBase):
+    library_file_id: int | None = None
+
+
+class KnowledgeNoteUpdate(BaseModel):
+    title: str | None = None
+    summary: str | None = None
+    content: str | None = None
+    folder: str | None = None
+    tags: list[str] | None = None
+    is_public: bool | None = None
+    library_file_id: int | None = None
+
+
+class KnowledgeNoteRead(BaseModel):
+    """不含服务器内部 file_path。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    summary: str
+    content: str
+    folder: str
+    tags: list[str] = []
+    source: str = "manual"
+    file_name: str = ""
+    file_size: int = 0
+    file_type: str = ""
+    library_file_id: int | None = None
+    is_public: bool
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _ser_utc(self, dt: datetime) -> datetime:
+        return _utc_aware(dt)
+
+
+# ==================== v1.7.0 DeepSeek AI ====================
+class AiConversationRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _ser_utc(self, dt: datetime) -> datetime:
+        return _utc_aware(dt)
+
+
+class AiConversationCreate(BaseModel):
+    title: str = "新对话"
+
+
+class AiConversationUpdate(BaseModel):
+    title: str
+
+
+class AiMessageRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    conversation_id: int
+    role: str
+    content: str
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def _ser_utc(self, dt: datetime) -> datetime:
+        return _utc_aware(dt)
+
+
+# AI 对话模式：自由问答 + 资料整理动作
+AiMode = Literal[
+    "chat",
+    "summarize",
+    "keypoints",
+    "outline",
+    "questions",
+    "tags",
+]
+
+
+class AiChatRequest(BaseModel):
+    """一次 AI 对话请求。
+
+    file_ids 为用户**主动选择**的资料库文件；只有这些文件会被读取并发送给外部 AI。
+    conversation_id 为空时后端自动新建会话。
+    """
+
+    conversation_id: int | None = None
+    message: str
+    file_ids: list[int] = []
+    mode: AiMode = "chat"
+    # 是否开启深度思考。缺省时不传，由后端 AI_DEFAULT_THINKING 决定（默认关闭）。
+    thinking: bool | None = None
+
+
+class AiSaveNoteRequest(BaseModel):
+    """把 AI 回答 / 整段对话保存为知识笔记（必须由用户主动确认后调用）。"""
+
+    conversation_id: int | None = None
+    message_id: int | None = None
+    title: str = "AI 整理笔记"
+    content: str = ""
+    folder: str = "AI 整理"
+    tags: list[str] = []
+
+
+class AiUsageRead(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: float = 0.0
+
+
+class AiStatusRead(BaseModel):
+    enabled: bool
+    configured: bool
+    model: str = ""
+    known_model: bool = True
+    default_thinking: bool = False
+    daily_token_limit: int = 0
+    # 预算与用量费用均按官方 USD 单价估算（不是真实账单）
+    daily_budget_usd: float = 0.0
+    max_input_tokens: int = 0
+    max_output_tokens: int = 0
+    # 当前模型在非高峰时段的单价（美元 / 百万 token）；高峰时段为 2 倍
+    price_cache_hit_per_m: float = 0.0
+    price_cache_miss_per_m: float = 0.0
+    price_output_per_m: float = 0.0
+    peak_hours_utc: str = "Mon-Fri 01:00-04:00, 06:00-10:00"
+    used_today_tokens: int = 0
+    used_today_cost: float = 0.0
+    used_today_cost_estimated: bool = True
 
 
 class LogoutResponse(BaseModel):

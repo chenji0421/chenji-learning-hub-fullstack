@@ -32,7 +32,7 @@ fi
 
 umask 077
 
-ALLOWED="SMTP_USER SMTP_PASSWORD ALIYUN_ACCESS_KEY_ID ALIYUN_ACCESS_KEY_SECRET ALIYUN_SMS_SIGN_NAME ALIYUN_SMS_TEMPLATE_CODE"
+ALLOWED="SMTP_USER SMTP_PASSWORD ALIYUN_ACCESS_KEY_ID ALIYUN_ACCESS_KEY_SECRET ALIYUN_SMS_SIGN_NAME ALIYUN_SMS_TEMPLATE_CODE DEEPSEEK_API_KEY DEEPSEEK_MODEL DEEPSEEK_BASE_URL"
 
 # 读取 .env 中某个键当前的值（去掉首尾空白与成对引号；不存在则输出空）
 env_value() {
@@ -83,6 +83,7 @@ got_ak_id=0
 got_ak_secret=0
 got_sign=0
 got_template=0
+got_deepseek_key=0
 
 while IFS= read -r line || [ -n "${line:-}" ]; do
   [ -z "${line:-}" ] && continue
@@ -107,6 +108,7 @@ while IFS= read -r line || [ -n "${line:-}" ]; do
     ALIYUN_ACCESS_KEY_SECRET) got_ak_secret=1 ;;
     ALIYUN_SMS_SIGN_NAME) got_sign=1 ;;
     ALIYUN_SMS_TEMPLATE_CODE) got_template=1 ;;
+    DEEPSEEK_API_KEY) got_deepseek_key=1 ;;
   esac
 done < "$SECRETS_FILE"
 
@@ -138,6 +140,14 @@ if [ "$got_ak_id" = 1 ] || [ "$got_ak_secret" = 1 ] || [ "$got_sign" = 1 ] || [ 
     [ "$got_template" = 1 ] || missing="$missing ALIYUN_SMS_TEMPLATE_CODE"
     echo "  ⚠ 短信凭证不完整（缺少：$missing），SMS_ENABLED=false" >&2
   fi
+fi
+
+# ---- DeepSeek AI：只有拿到 Key 才开启；未提供时保持未配置，绝不假开启 ----
+if [ "$got_deepseek_key" = 1 ]; then
+  upsert "$ENV_FILE" AI_ENABLED true
+  echo "  AI_ENABLED=true（已注入 DeepSeek API Key）"
+else
+  echo "  未提供 DEEPSEEK_API_KEY，AI 保持未配置（不影响其它功能）"
 fi
 
 # ---- 验证码 HMAC 密钥：服务器本地生成并持久化，绝不来自 GitHub ----

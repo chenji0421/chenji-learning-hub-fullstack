@@ -29,7 +29,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from backup_system import REQUIRED_TABLES, check_db_archive_consistency  # noqa: E402
+from backup_system import (  # noqa: E402
+    REQUIRED_TABLES,
+    V170_TABLES,
+    check_db_archive_consistency,
+)
 from restore_db import (  # noqa: E402
     clean_wal_files,
     integrity_check,
@@ -127,7 +131,11 @@ def _database_has_required_tables(db_file: Path) -> None:
         }
     finally:
         conn.close()
-    missing = [name for name in REQUIRED_TABLES if name not in names]
+    required = list(REQUIRED_TABLES)
+    # 升级后的库必须六张 v1.7.0 表齐全；旧库（首次升级前）允许没有新表
+    if any(t in names for t in V170_TABLES):
+        required.extend(t for t in V170_TABLES if t not in required)
+    missing = [name for name in required if name not in names]
     if missing:
         sys.exit("✗ 备份数据库缺少必备业务表，拒绝恢复：" + "、".join(missing))
 

@@ -94,9 +94,46 @@ class Settings(BaseSettings):
     # SQLite 数据库文件路径
     database_url: str = "sqlite:///./chenji_hub.db"
 
-    # 数据目录（学习笔记 PDF 等上传文件）。本地默认 backend/data，
+    # 数据目录（学习笔记 PDF / 资料库文件等上传文件）。本地默认 backend/data，
     # Docker 部署时通过 DATA_DIR=/app/data 指向已挂载的 volume
     data_dir: str = ""
+
+    # ---- 个人资料库 ----
+    # 单文件大小上限（MB）与资料库总容量保护（GB）。上传前检查磁盘剩余空间，
+    # 不执行上传文件、不自动解压不可信归档。
+    library_max_file_mb: int = 50
+    library_total_limit_gb: float = 5.0
+    # 单次上传超时（秒），前端与后端都在这个量级考虑中断
+    library_upload_timeout_seconds: int = 300
+
+    # ---- DeepSeek AI 学习助手 ----
+    # API Key 只从服务端环境变量读取，绝不进入前端 / 数据库 / 日志 / 普通备份。
+    # AI_ENABLED 关闭或未配置 Key 时，AI 页面明确显示「未配置」，其余功能照常。
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    # 官方现行模型名：deepseek-flash / deepseek-v4-pro
+    # （旧名 deepseek-chat / deepseek-reasoner 已停用，见官方文档）
+    deepseek_model: str = "deepseek-flash"
+    ai_enabled: bool = False
+    ai_timeout_seconds: int = 120
+    # 单次请求输入 / 输出上限（token，估算值，用于截断与保护）
+    ai_max_input_tokens: int = 12000
+    ai_max_output_tokens: int = 2000
+    # 思考模式：普通问答默认非思考；用户可在界面上按需开启深度思考。
+    # 官方 API 在 thinking 与 reasoning_effort 都缺省时默认开启思考，
+    # 因此后端在非思考模式下会显式传 thinking={"type": "disabled"}。
+    ai_default_thinking: bool = False
+    # 开启思考时使用的推理强度：low / high / max（官方取值）
+    ai_reasoning_effort: str = "high"
+    # 每日用量保护：token 上限与预算上限（美元，按官方 USD 单价估算）。可配置软保护。
+    ai_daily_token_limit: int = 200000
+    ai_daily_budget_usd: float = 1.0
+    # 并发 / 频率限制（内存版，单进程部署够用）
+    ai_max_concurrency: int = 2
+    ai_max_requests_per_min: int = 10
+    # 官方价格在「中国法定节假日」全天按非高峰计费；节日安排每年由国务院发布，
+    # 无法内置，按需配置 YYYY-MM-DD（逗号分隔），留空表示不减免。
+    ai_peak_holidays: str = ""
 
     @field_validator("cookie_secure", mode="before")
     @classmethod
@@ -110,7 +147,7 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("sms_enabled", "smtp_enabled", "smtp_ssl", mode="before")
+    @field_validator("sms_enabled", "smtp_enabled", "smtp_ssl", "ai_enabled", mode="before")
     @classmethod
     def _blank_bool_means_false(cls, value):
         """docker-compose 里 ${SMS_ENABLED:-} 传空串时按关闭处理。"""
@@ -142,3 +179,5 @@ settings = Settings()
 DATA_DIR = Path(settings.data_dir) if settings.data_dir else PROJECT_ROOT / "backend" / "data"
 # 学习笔记 PDF 上传目录
 NOTES_UPLOAD_DIR = DATA_DIR / "uploads" / "notes"
+# 个人资料库文件存储目录（位于 uploads 下，因此现有的 L1/L2 备份会自动覆盖）
+LIBRARY_UPLOAD_DIR = DATA_DIR / "uploads" / "library"

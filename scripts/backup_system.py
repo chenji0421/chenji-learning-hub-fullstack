@@ -57,6 +57,17 @@ CHUNK = 1024 * 1024
 # 生产库必须具备这些业务表；缺任何一张都说明「备份到的不是本站生产库」，
 # 或者库正处在异常状态，此时绝不能生成一份“看起来完整”的有效备份。
 REQUIRED_TABLES = ("users", "articles", "plans", "note_sections", "note_items")
+# v1.7.0 新增业务表。首次从 v1.6.3 升级时，部署前备份的仍是**旧库**（没有这些表），
+# 必须允许；但一旦库里出现任意一张 v1.7.0 表（说明已是升级后的生产库），
+# 就要求六张表齐全，避免升级后的备份继续只校验旧版核心表。
+V170_TABLES = (
+    "library_folders",
+    "library_files",
+    "knowledge_notes",
+    "ai_conversations",
+    "ai_messages",
+    "ai_usage_logs",
+)
 DEFAULT_CONSISTENCY_RETRIES = 3
 DEFAULT_CONSISTENCY_DELAY = 2.0
 
@@ -297,8 +308,32 @@ def _uploads_listing(uploads: Path) -> dict[str, tuple[int, int]]:
     return listing
 
 
+def _db_schema_version(db_file: Path) -> str:
+    """按实际表结构判断库版本：出现任意 v1.7.0 新表即视为 v1.7.0 库。
+
+    首次升级前的旧库（v1.6.3）不含任何新表，返回 "legacy"；
+    部分迁移（只出现一部分新表）也返回 "v1.7.0"，由调用方要求表齐全后失败，
+    绝不会把半迁移的库当作完整备份。
+    """
+    conn = sqlite3.connect(str(db_file))
+    try:
+        names = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+    finally:
+        conn.close()
+    return "v1.7.0" if any(t in names for t in V170_TABLES) else "legacy"
+
+
 def _db_required_tables(db_file: Path) -> tuple[list[str], list[str]]:
-    """返回 (已存在的业务表, 缺失的必备表)。"""
+    """返回 (已存在的业务表, 缺失的必备表)。
+
+    * 旧版核心表在任何版本都必须存在；
+    * 若库已是 v1.7.0 结构，则六张新表也必须齐全。
+    """
     conn = sqlite3.connect(str(db_file))
     try:
         names = {
@@ -311,19 +346,46 @@ def _db_required_tables(db_file: Path) -> tuple[list[str], list[str]]:
         conn.close()
     missing = [name for name in REQUIRED_TABLES if name not in names]
     present = [name for name in REQUIRED_TABLES if name in names]
+    if any(t in names for t in V170_TABLES):
+        missing.extend(name for name in V170_TABLES if name not in names)
     return present, missing
 
 
 def _db_note_file_paths(db_file: Path) -> list[str]:
-    """读出数据库里 note_items.file_path 的全部非空值。"""
+    """读出数据库里所有「磁盘文件引用」的非空值。
+
+    v1.7.0 起除旧 note_items.file_path（PDF 笔记）外，还覆盖资料库
+    library_files.storage_path（上传文件 / 回收站文件）。表不存在时自动跳过，
+    因此兼容 v1.6.3 的旧库与旧测试夹具。
+    """
     conn = sqlite3.connect(str(db_file))
     try:
-        rows = conn.execute(
-            "SELECT file_path FROM note_items WHERE file_path IS NOT NULL AND file_path != ''"
-        ).fetchall()
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        paths: list[str] = []
+        if "note_items" in tables:
+            paths.extend(
+                row[0]
+                for row in conn.execute(
+                    "SELECT file_path FROM note_items "
+                    "WHERE file_path IS NOT NULL AND file_path != ''"
+                ).fetchall()
+            )
+        if "library_files" in tables:
+            paths.extend(
+                row[0]
+                for row in conn.execute(
+                    "SELECT storage_path FROM library_files "
+                    "WHERE storage_path IS NOT NULL AND storage_path != ''"
+                ).fetchall()
+            )
+        return [str(p) for p in paths if p]
     finally:
         conn.close()
-    return [str(row[0]) for row in rows if row[0]]
 
 
 def _reference_candidates(raw: str) -> list[str]:
@@ -371,10 +433,10 @@ def check_db_archive_consistency(
     archive: Path | None,
     uploads_root: Path | None = None,
 ) -> tuple[list[str], list[str]]:
-    """校验数据库里引用的 PDF 是否都在上传归档中。
+    """校验数据库里引用的文件（旧 PDF 笔记 + 资料库文件）是否都在上传归档中。
 
     返回 (引用路径列表, 缺失的引用列表)。archive 为 None 表示本次没有上传归档：
-    只要数据库里存在 file_path 引用，就算缺失（绝不放行不一致的备份）。
+    只要数据库里存在文件引用，就算缺失（绝不放行不一致的备份）。
     """
     references = _db_note_file_paths(db_file)
     members = _archive_member_sizes(archive) if archive and archive.exists() else {}

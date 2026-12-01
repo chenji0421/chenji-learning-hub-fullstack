@@ -5,6 +5,7 @@
 """
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -249,3 +250,175 @@ def run_migrations() -> None:
     #    新增的 verification_challenges 表由 main.py 的 create_all 补建（幂等）
     if migrated:
         _seed_admin_flag()
+
+
+def _utcnow_str() -> str:
+    """迁移标记用的 UTC 时间字符串（与 ORM 的 naive UTC 存储一致）。"""
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
+
+
+def run_v170_migrations() -> None:
+    """v1.7.0 幂等迁移：首页可编辑字段 + 旧内容安全迁移为统一知识笔记。
+
+    * 只给 about_profiles 追加列，不改任何已有数据；
+    * 旧 articles（published 保持公开、draft 保持私人）与旧 note_items（PDF 笔记）
+      复制为 knowledge_notes，原始表与数据完整保留（归档），不做删除；
+    * 迁移按 source + legacy_id 幂等，重复执行不会产生重复笔记。
+    """
+    from app.models import Article, KnowledgeNote, NoteItem
+
+    inspector = inspect(engine)
+
+    # 1) 关于我 / 首页可编辑字段（追加列，幂等）
+    if "about_profiles" in inspector.get_table_names():
+        existing = {c["name"] for c in inspector.get_columns("about_profiles")}
+        additions = [
+            ("site_title", "VARCHAR(200) DEFAULT '沉积 Learning Hub'"),
+            ("site_subtitle", "VARCHAR(300) DEFAULT ''"),
+            ("avatar_url", "VARCHAR(500) DEFAULT ''"),
+            ("cover_url", "VARCHAR(500) DEFAULT ''"),
+            ("home_markdown", "TEXT DEFAULT ''"),
+            ("links", "JSON"),
+            ("quick_links", "JSON"),
+            ("home_modules", "JSON"),
+        ]
+        with engine.begin() as conn:
+            for name, ddl in additions:
+                if name not in existing:
+                    conn.execute(
+                        text(f"ALTER TABLE about_profiles ADD COLUMN {name} {ddl}")
+                    )
+            # 旧行的 JSON 列补成空数组，避免前端拿到 NULL
+            for col in ("links", "quick_links", "home_modules"):
+                conn.execute(
+                    text(f"UPDATE about_profiles SET {col} = '[]' WHERE {col} IS NULL")
+                )
+
+    # 1b) AI 用量记录补列（v1.7.0 早期结构 → 增加 usage_estimated）
+    if "ai_usage_logs" in inspect(engine).get_table_names():
+        cols = {c["name"] for c in inspect(engine).get_columns("ai_usage_logs")}
+        if "usage_estimated" not in cols:
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "ALTER TABLE ai_usage_logs "
+                        "ADD COLUMN usage_estimated BOOLEAN NOT NULL DEFAULT FALSE"
+                    )
+                )
+
+    # 2) 旧文章 / 旧 PDF 笔记迁移为统一知识笔记（幂等，不删除旧数据）
+    if "knowledge_notes" not in inspect(engine).get_table_names():
+        return
+    session = SessionLocal()
+    try:
+        # 迁移标记表：记录「这个旧条目已迁移过」。用户之后删除迁移出来的笔记，
+        # 也不会在下次启动时被重新生成（避免“复活已删除内容”）。
+        session.execute(
+            text(
+                "CREATE TABLE IF NOT EXISTS legacy_migration_marks ("
+                "id INTEGER PRIMARY KEY, "
+                "source VARCHAR(20) NOT NULL, "
+                "legacy_id INTEGER NOT NULL, "
+                "note_id INTEGER, "
+                "created_at DATETIME, "
+                "UNIQUE (source, legacy_id))"
+            )
+        )
+        marks = {
+            (row[0], row[1])
+            for row in session.execute(
+                text("SELECT source, legacy_id FROM legacy_migration_marks")
+            ).all()
+        }
+
+        migrated_articles = {
+            row[0]
+            for row in session.query(KnowledgeNote.legacy_id)
+            .filter(KnowledgeNote.source == "article")
+            .all()
+        }
+        # 旧数据升级时已有迁移笔记但还没标记：补记标记，保持幂等
+        for legacy_id in migrated_articles:
+            if ("article", legacy_id) not in marks:
+                session.execute(
+                    text(
+                        "INSERT OR IGNORE INTO legacy_migration_marks "
+                        "(source, legacy_id, created_at) VALUES ('article', :lid, :ts)"
+                    ),
+                    {"lid": legacy_id, "ts": _utcnow_str()},
+                )
+                marks.add(("article", legacy_id))
+        for art in session.query(Article).all():
+            if ("article", art.id) in marks:
+                continue
+            note = KnowledgeNote(
+                title=art.title or "无标题",
+                summary=art.summary or "",
+                content=art.content or "",
+                folder=art.category or "",
+                tags=list(art.tags or []),
+                source="article",
+                legacy_id=art.id,
+                is_public=(art.status == "published"),
+                created_at=art.created_at,
+                updated_at=art.updated_at,
+            )
+            session.add(note)
+            session.flush()
+            session.execute(
+                text(
+                    "INSERT OR IGNORE INTO legacy_migration_marks "
+                    "(source, legacy_id, note_id, created_at) "
+                    "VALUES ('article', :lid, :nid, :ts)"
+                ),
+                {"lid": art.id, "nid": note.id, "ts": _utcnow_str()},
+            )
+        migrated_notes = {
+            row[0]
+            for row in session.query(KnowledgeNote.legacy_id)
+            .filter(KnowledgeNote.source == "note_item")
+            .all()
+        }
+        for lid in migrated_notes:
+            if ("note_item", lid) not in marks:
+                session.execute(
+                    text(
+                        "INSERT OR IGNORE INTO legacy_migration_marks "
+                        "(source, legacy_id, created_at) "
+                        "VALUES ('note_item', :lid, :ts)"
+                    ),
+                    {"lid": lid, "ts": _utcnow_str()},
+                )
+                marks.add(("note_item", lid))
+        for item in session.query(NoteItem).all():
+            if ("note_item", item.id) in marks:
+                continue
+            note = KnowledgeNote(
+                title=item.title or "无标题",
+                summary=item.description or "",
+                content=item.description or "",
+                folder="PDF 资料",
+                tags=list(item.tags or []),
+                source="note_item",
+                legacy_id=item.id,
+                file_name=item.file_name or "",
+                file_path=item.file_path or "",
+                file_size=item.file_size or 0,
+                file_type=item.file_type or "pdf",
+                is_public=bool(item.is_public),
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+            )
+            session.add(note)
+            session.flush()
+            session.execute(
+                text(
+                    "INSERT OR IGNORE INTO legacy_migration_marks "
+                    "(source, legacy_id, note_id, created_at) "
+                    "VALUES ('note_item', :lid, :nid, :ts)"
+                ),
+                {"lid": item.id, "nid": note.id, "ts": _utcnow_str()},
+            )
+        session.commit()
+    finally:
+        session.close()

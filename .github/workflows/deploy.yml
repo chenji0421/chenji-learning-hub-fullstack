@@ -37,6 +37,11 @@ jobs:
       ALIYUN_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
       ALIYUN_SMS_SIGN_NAME: ${{ secrets.ALIYUN_SMS_SIGN_NAME }}
       ALIYUN_SMS_TEMPLATE_CODE: ${{ secrets.ALIYUN_SMS_TEMPLATE_CODE }}
+      # DeepSeek AI（v1.7.0）：仅在手动添加 Secrets 后才会注入，默认空。
+      # 未配置时 AI 页面明确显示未配置，其它功能不受影响。
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      DEEPSEEK_MODEL: ${{ secrets.DEEPSEEK_MODEL }}
+      DEEPSEEK_BASE_URL: ${{ secrets.DEEPSEEK_BASE_URL }}
       SECRETS_FILE: /tmp/chenji-env-secrets-${{ github.run_id }}
 
     steps:
@@ -67,6 +72,9 @@ jobs:
           add ALIYUN_ACCESS_KEY_SECRET "$ALIYUN_ACCESS_KEY_SECRET"
           add ALIYUN_SMS_SIGN_NAME "$ALIYUN_SMS_SIGN_NAME"
           add ALIYUN_SMS_TEMPLATE_CODE "$ALIYUN_SMS_TEMPLATE_CODE"
+          add DEEPSEEK_API_KEY "$DEEPSEEK_API_KEY"
+          add DEEPSEEK_MODEL "$DEEPSEEK_MODEL"
+          add DEEPSEEK_BASE_URL "$DEEPSEEK_BASE_URL"
           if [ -s "$out" ]; then
             echo "Prepared $(wc -l < "$out") env secret entries (values not printed)."
           else

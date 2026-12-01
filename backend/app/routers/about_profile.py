@@ -51,8 +51,30 @@ SAFE_DEFAULT_CONTENT = {
     "goal_items": [
         "把学习笔记慢慢整理进网站",
         "坚持记录计划和复盘",
-        "继续优化文章和工具箱",
-        "把音乐、友人和更新日志做得更实用",
+        "继续优化资料库和知识笔记",
+        "把 AI 用成真正有用的学习工具",
+    ],
+    # v1.7.0 首页可编辑默认值（复用关于我编辑接口）
+    "site_title": "沉积 Learning Hub",
+    "site_subtitle": "个人数字资料库 · 私人知识库 · AI 学习工作站",
+    "avatar_url": "",
+    "cover_url": "",
+    "home_markdown": (
+        "这里是我的个人知识工作站：存放学习资料，整理知识笔记，"
+        "并用 AI 辅助阅读与复习。内容真实、克制，只记录真实的学习过程。"
+    ),
+    "links": [],
+    "quick_links": [
+        {"label": "知识笔记", "url": "#/knowledge"},
+        {"label": "资料库", "url": "#/library"},
+        {"label": "AI 学习助手", "url": "#/ai"},
+    ],
+    "home_modules": [
+        {"key": "about", "title": "关于我", "visible": True, "order": 1},
+        {"key": "stats", "title": "站点状态", "visible": True, "order": 2},
+        {"key": "recent_notes", "title": "最近笔记", "visible": True, "order": 3},
+        {"key": "recent_updates", "title": "最近更新", "visible": True, "order": 4},
+        {"key": "links", "title": "链接", "visible": True, "order": 5},
     ],
 }
 
@@ -87,6 +109,15 @@ def _public_payload(profile: AboutProfile) -> dict:
         "site_usage": [],
         "site_desc": "这个页面暂时没有公开内容。",
         "goal_items": [],
+        # 未公开时首页只保留最基础的信息，不泄露私密草稿 / 私人资料
+        "site_title": "沉积 Learning Hub",
+        "site_subtitle": "",
+        "avatar_url": "",
+        "cover_url": "",
+        "home_markdown": "",
+        "links": [],
+        "quick_links": [],
+        "home_modules": [],
         "is_public": False,
         "created_at": profile.created_at,
         "updated_at": profile.updated_at,

@@ -11,8 +11,11 @@ psycopg2-binary>=2.9.9
 pydantic>=2.10.0
 pydantic-settings>=2.6.0
 
-# 文件上传（学习笔记 PDF 等 multipart 表单）
+# 文件上传（学习笔记 PDF / 资料库 multipart 表单）
 python-multipart>=0.0.9
+
+# PDF 文本提取（AI 学习助手读取 PDF 资料，仅服务端解析）
+pypdf>=5.0
 
 # 短信服务（阿里云短信认证）HTTP 请求
 httpx>=0.28.0

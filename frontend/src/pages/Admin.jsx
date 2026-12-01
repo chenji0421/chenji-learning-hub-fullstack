@@ -1,22 +1,14 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import { Icon } from "../icons.jsx";
 import renderMarkdown from "../markdown.jsx";
 import { changelog } from "../data/changelog.js";
-import NotesAdmin from "../components/NotesAdmin.jsx";
-import AboutProfileAdmin from "../components/AboutProfileAdmin.jsx";
+import HomeEditor from "../components/HomeEditor.jsx";
 import SprintTimeBlocks from "../components/sprint/SprintTimeBlocks.jsx";
 import SprintCompletions from "../components/sprint/SprintCompletions.jsx";
 import SprintSleep from "../components/sprint/SprintSleep.jsx";
 
 // tags 在表单里用逗号分隔的字符串编辑，提交时拆成数组
-const EMPTY_ARTICLE = {
-  title: "",
-  category: "",
-  summary: "",
-  content: "",
-  tagsInput: "",
-  status: "draft",
-};
 const EMPTY_PLAN = {
   date: "",
   title: "",
@@ -65,27 +57,21 @@ const countResult = (data) => ({
 
 // 后台标签页：系统概览 / 写文章 / 内容库 / 计划管理 / 运维状态
 const ADMIN_TABS = [
-  { key: "overview", icon: "📊", label: "系统概览" },
-  { key: "editor", icon: "✍️", label: "写文章" },
-  { key: "library", icon: "🗃️", label: "内容库" },
-  { key: "notes", icon: "📚", label: "学习笔记" },
-  { key: "plans", icon: "🗓️", label: "计划管理" },
-  { key: "sprint", icon: "🚀", label: "阶段计划" },
-  { key: "about", icon: "🙋", label: "关于我" },
-  { key: "ops", icon: "🛠️", label: "运维状态" },
+  { key: "overview", icon: "admin", label: "系统概览" },
+  { key: "home", icon: "home", label: "首页编辑" },
+  { key: "plans", icon: "changelog", label: "计划管理" },
+  { key: "sprint", icon: "notes", label: "阶段计划" },
+  { key: "ops", icon: "settings", label: "运维状态" },
 ];
 
 export default function Admin({ user, authReady = true }) {
   const [tab, setTab] = useState("overview");
   const [articles, setArticles] = useState([]);
   const [plans, setPlans] = useState([]);
-  const [articleForm, setArticleForm] = useState(EMPTY_ARTICLE);
   const [planForm, setPlanForm] = useState(EMPTY_PLAN);
-  const [editingArticle, setEditingArticle] = useState(null);
   const [editingPlan, setEditingPlan] = useState(null);
   const [message, setMessage] = useState(null);
   // 内容库：文章状态筛选
-  const [articleFilter, setArticleFilter] = useState("all");
   // 阶段计划管理：二级 tab（时间安排 / 完成度 / 睡眠 / 其他）
   const [sprintSubTab, setSprintSubTab] = useState("time");
   // 计划月历：当前展示的月份 + 选中的日期（默认今天）
@@ -166,7 +152,7 @@ export default function Admin({ user, authReady = true }) {
     return (
       <div className="empty-state">
         <h2>请先登录</h2>
-        <p>登录后才能进入管理后台，并管理文章和计划。</p>
+        <p>登录后才能进入管理后台，管理内容与站点设置。</p>
         <a className="btn btn-primary" href="#/login">
           去登录
         </a>
@@ -190,9 +176,7 @@ export default function Admin({ user, authReady = true }) {
   };
 
   const cancelEdit = () => {
-    setEditingArticle(null);
     setEditingPlan(null);
-    setArticleForm(EMPTY_ARTICLE);
     setPlanForm(EMPTY_PLAN);
   };
 
@@ -200,81 +184,6 @@ export default function Admin({ user, authReady = true }) {
   const clearPlanForm = () => {
     setEditingPlan(null);
     setPlanForm(EMPTY_PLAN);
-  };
-
-  const startNewArticle = () => {
-    cancelEdit();
-    setTab("editor");
-  };
-
-  // ---------- 文章操作 ----------
-  const submitArticle = async (status) => {
-    if (!articleForm.title.trim()) {
-      showMsg("标题不能为空", "error");
-      return;
-    }
-    const payload = {
-      title: articleForm.title,
-      category: articleForm.category,
-      summary: articleForm.summary,
-      content: articleForm.content,
-      tags: articleForm.tagsInput
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean),
-      status,
-    };
-    try {
-      if (editingArticle) {
-        await api.updateArticle(editingArticle.id, payload);
-      } else {
-        await api.createArticle(payload);
-      }
-      showMsg(status === "published" ? "文章已发布" : "文章已保存为草稿");
-      setArticleForm(EMPTY_ARTICLE);
-      setEditingArticle(null);
-      refresh();
-      setTab("library");
-    } catch (err) {
-      showMsg(err.message, "error");
-    }
-  };
-
-  const editArticle = (a) => {
-    setEditingArticle(a);
-    setEditingPlan(null);
-    setArticleForm({
-      title: a.title,
-      category: a.category,
-      summary: a.summary,
-      content: a.content,
-      tagsInput: (a.tags || []).join(", "),
-      status: a.status,
-    });
-    setTab("editor");
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  const togglePublish = async (a) => {
-    const next = a.status === "published" ? "draft" : "published";
-    try {
-      await api.updateArticle(a.id, { status: next });
-      showMsg(next === "published" ? "文章已发布" : "文章已转为草稿");
-      refresh();
-    } catch (err) {
-      showMsg(err.message, "error");
-    }
-  };
-
-  const deleteArticle = async (id) => {
-    if (!window.confirm("确定删除这篇文章？此操作不可撤销。")) return;
-    try {
-      await api.deleteArticle(id);
-      showMsg("文章已删除");
-      refresh();
-    } catch (err) {
-      showMsg(err.message, "error");
-    }
   };
 
   // ---------- 计划操作 ----------
@@ -302,7 +211,6 @@ export default function Admin({ user, authReady = true }) {
 
   const editPlan = (p) => {
     setEditingPlan(p);
-    setEditingArticle(null);
     setPlanForm({
       date: p.date,
       title: p.title,
@@ -330,7 +238,6 @@ export default function Admin({ user, authReady = true }) {
 
   // 从月历点击「新建当天计划」：把表单日期预填成选中的那一天
   const newPlanForDate = (date) => {
-    setEditingArticle(null);
     setEditingPlan(null);
     setPlanForm({ ...EMPTY_PLAN, date });
     setTab("plans");
@@ -341,8 +248,6 @@ export default function Admin({ user, authReady = true }) {
   };
 
   // ---------- 统计与计划月历 ----------
-  const publishedCount = articles.filter((a) => a.status === "published").length;
-  const draftCount = articles.length - publishedCount;
 
   // 计划完成度：真实统计（状态映射与 Plans.jsx 一致，不使用假数据）
   const planCounts = { 未开始: 0, 进行中: 0, 部分完成: 0, 已完成: 0, 暂停: 0 };
@@ -369,10 +274,6 @@ export default function Admin({ user, authReady = true }) {
   const nextMonth = month === 12 ? `${year + 1}-01` : `${year}-${pad(month + 1)}`;
   const dayPlan = byDate[selectedDate] || null;
 
-  const filteredArticles =
-    articleFilter === "all"
-      ? articles
-      : articles.filter((a) => a.status === articleFilter);
 
   const latestChange = changelog[0];
   const recentChanges = changelog.slice(0, 3);
@@ -390,7 +291,13 @@ export default function Admin({ user, authReady = true }) {
         <div>
           <h1>管理后台</h1>
           <div className="who">
-            <img src={user.avatar_url} alt="" width="26" height="26" className="avatar" />
+            {user.avatar_url ? (
+              <img src={user.avatar_url} alt="" width="26" height="26" className="avatar" />
+            ) : (
+              <span className="avatar avatar-placeholder" aria-hidden="true">
+                {(user.name || user.username || "我").slice(0, 1)}
+              </span>
+            )}
             <span>{user.username}</span>
             <span className="role-badge">管理员</span>
           </div>
@@ -407,7 +314,7 @@ export default function Admin({ user, authReady = true }) {
             className={`admin-tab${tab === t.key ? " active" : ""}`}
             onClick={() => setTab(t.key)}
           >
-            <span className="admin-tab-icon">{t.icon}</span>
+            <span className="admin-tab-icon"><Icon name={t.icon} size={16} /></span>
             {t.label}
           </button>
         ))}
@@ -424,7 +331,7 @@ export default function Admin({ user, authReady = true }) {
             </div>
             <div className="overview-meta">
               <span>当前用户<strong>{user.username}</strong></span>
-              <span>当前角色<strong>{user.username === "chenji0421" ? "管理员" : "普通用户"}</strong></span>
+              <span>当前角色<strong>{user.is_admin ? "管理员" : "普通用户"}</strong></span>
               <span>当前版本<strong>{latestChange?.version || "暂未记录"}</strong></span>
               <span>最近更新<strong>{latestChange ? `${latestChange.title} · ${latestChange.date}` : "暂未记录"}</strong></span>
             </div>
@@ -443,13 +350,13 @@ export default function Admin({ user, authReady = true }) {
             <div className="overview-section-head"><div><h2>内容统计</h2><p>数量仅来自现有真实 API。</p></div></div>
             <div className="overview-stats-grid">
               {[
-                ["articles", "文章数量", "📝"], ["plans", "计划数量", "🗓️"],
-                ["notes", "学习笔记数量", "📚"], ["weights", "体重记录数量", "⚖️"],
-                ["exercises", "运动记录数量", "🏃"], ["sleep", "睡眠记录数量", "🌙"],
-                ["diet", "饮食记录数量", "🍽️"],
+                ["articles", "文章数量", "file"], ["plans", "计划数量", "changelog"],
+                ["notes", "学习笔记数量", "notes"], ["weights", "体重记录数量", "check"],
+                ["exercises", "运动记录数量", "check"], ["sleep", "睡眠记录数量", "moon"],
+                ["diet", "饮食记录数量", "check"],
               ].map(([key, label, icon]) => (
                 <article className={`overview-stat-card is-${overviewStats[key].status}`} key={key}>
-                  <span className="overview-stat-icon">{icon}</span>
+                  <span className="overview-stat-icon"><Icon name={icon} size={16} /></span>
                   <span>{label}</span>
                   <strong>{overviewCount(key)}</strong>
                 </article>
@@ -468,10 +375,12 @@ export default function Admin({ user, authReady = true }) {
             <section className="overview-section">
               <div className="overview-section-head"><div><h2>快捷管理入口</h2><p>前往已有后台标签或前台页面。</p></div></div>
               <div className="overview-actions">
-                <button onClick={startNewArticle}>✍️ 写文章</button><button onClick={() => setTab("library")}>🗃️ 文章管理</button>
-                <button onClick={() => setTab("plans")}>🗓️ 计划管理</button><button onClick={() => setTab("notes")}>📚 学习笔记管理</button>
-                <button onClick={() => setTab("about")}>🙋 关于我管理</button><a href="#/plans">查看计划页</a>
-                <a href="#/notes">查看学习笔记</a><a href="#/">查看网站首页</a><a href="#/changelog">查看更新日志</a>
+                <button onClick={() => setTab("home")}><Icon name="home" size={14} />首页编辑</button>
+                <button onClick={() => setTab("plans")}><Icon name="changelog" size={14} />计划管理</button>
+                <a href="#/knowledge"><Icon name="notes" size={14} />知识笔记</a>
+                <a href="#/library"><Icon name="library" size={14} />资料库</a>
+                <a href="#/"><Icon name="home" size={14} />网站首页</a>
+                <a href="#/changelog"><Icon name="changelog" size={14} />更新日志</a>
               </div>
             </section>
           </div>
@@ -484,145 +393,6 @@ export default function Admin({ user, authReady = true }) {
       )}
 
       {/* ============ 写文章 ============ */}
-      {tab === "editor" && (
-        <section className="wb-card">
-          <h2>{editingArticle ? "✍️ 编辑文章" : "✍️ 写新文章"}</h2>
-          <div className="editor-layout">
-            <div className="editor-main">
-              <div className="form-group">
-                <label>标题</label>
-                <input
-                  value={articleForm.title}
-                  onChange={(e) => setArticleForm({ ...articleForm, title: e.target.value })}
-                  required
-                />
-              </div>
-              <div className="form-grid-2">
-                <div className="form-group">
-                  <label>分类</label>
-                  <input
-                    value={articleForm.category}
-                    onChange={(e) => setArticleForm({ ...articleForm, category: e.target.value })}
-                    placeholder="如：技术笔记 / 随笔"
-                  />
-                  <span className="label-hint">填「技术笔记」会出现在技术笔记中心</span>
-                </div>
-                <div className="form-group">
-                  <label>标签（逗号分隔）</label>
-                  <input
-                    value={articleForm.tagsInput}
-                    onChange={(e) => setArticleForm({ ...articleForm, tagsInput: e.target.value })}
-                    placeholder="Python, FastAPI"
-                  />
-                </div>
-              </div>
-              <div className="form-group">
-                <label>摘要</label>
-                <input
-                  value={articleForm.summary}
-                  onChange={(e) => setArticleForm({ ...articleForm, summary: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label>正文（Markdown：支持 # 标题、- 列表、{">"} 引用、代码块、加粗、行内代码、链接）</label>
-                <textarea
-                  rows="14"
-                  value={articleForm.content}
-                  onChange={(e) => setArticleForm({ ...articleForm, content: e.target.value })}
-                />
-              </div>
-              <div className="form-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => submitArticle("published")}
-                >
-                  {editingArticle ? "更新并发布" : "发布"}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => submitArticle("draft")}
-                >
-                  {editingArticle ? "保存为草稿" : "保存草稿"}
-                </button>
-                {(editingArticle || editingPlan) && (
-                  <button type="button" className="btn" onClick={cancelEdit}>
-                    取消编辑
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="editor-preview">
-              <h3>实时预览</h3>
-              {articleForm.content.trim() ? (
-                <div className="article-body">{renderMarkdown(articleForm.content)}</div>
-              ) : (
-                <p className="empty-preview">在左侧输入正文，这里会实时渲染效果。</p>
-              )}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* ============ 内容库 ============ */}
-      {tab === "library" && (
-        <section className="wb-card">
-          <div className="library-head">
-            <h2>🗃️ 内容库（{articles.length}）</h2>
-            <button className="btn btn-primary btn-sm" onClick={startNewArticle}>
-              + 新文章
-            </button>
-          </div>
-
-          <div className="filter-bar">
-            {[
-              { key: "all", label: `全部（${articles.length}）` },
-              { key: "published", label: `已发布（${publishedCount}）` },
-              { key: "draft", label: `草稿（${draftCount}）` },
-            ].map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                className={`filter-chip${articleFilter === f.key ? " active" : ""}`}
-                onClick={() => setArticleFilter(f.key)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          {filteredArticles.length === 0 ? (
-            <p className="muted">这个分类下还没有文章。</p>
-          ) : (
-            <ul className="admin-list">
-              {filteredArticles.map((a) => (
-                <li key={a.id}>
-                  <span className="admin-item">
-                    {a.status === "published" ? (
-                      <span className="badge badge-pub">已发布</span>
-                    ) : (
-                      <span className="badge badge-draft">草稿</span>
-                    )}
-                    <span className="admin-item-title">{a.title}</span>
-                    {a.category && <span className="muted">· {a.category}</span>}
-                  </span>
-                  <span className="admin-actions">
-                    <button onClick={() => togglePublish(a)}>
-                      {a.status === "published" ? "转草稿" : "发布"}
-                    </button>
-                    <button onClick={() => editArticle(a)}>编辑</button>
-                    <button className="danger" onClick={() => deleteArticle(a.id)}>
-                      删除
-                    </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
       {/* ============ 计划管理 ============ */}
       {tab === "plans" && (
         <section className="wb-card">
@@ -794,7 +564,7 @@ export default function Admin({ user, authReady = true }) {
                     <button type="button" className="btn" onClick={clearPlanForm}>
                       清空表单
                     </button>
-                    {(editingArticle || editingPlan) && (
+                    {editingPlan && (
                       <button type="button" className="btn" onClick={cancelEdit}>
                         取消编辑
                       </button>
@@ -892,11 +662,12 @@ export default function Admin({ user, authReady = true }) {
         </section>
       )}
 
+      {/* ============ 首页编辑 ============ */}
+      {tab === "home" && <HomeEditor showMsg={showMsg} />}
+
       {/* ============ 学习笔记 ============ */}
-      {tab === "notes" && <NotesAdmin />}
 
       {/* ============ 关于我管理 ============ */}
-      {tab === "about" && <AboutProfileAdmin showMsg={showMsg} />}
 
       {/* ============ 运维状态 ============ */}
       {tab === "ops" && (

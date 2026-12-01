@@ -45,6 +45,25 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-沉积 Learning Hub}
+      # DeepSeek AI（v1.7.0）：Key 只经服务器 .env / GitHub Secrets 注入，
+      # 绝不进入前端、数据库、日志或普通备份文件。未配置时 AI 页面显示未配置。
+      AI_ENABLED: ${AI_ENABLED:-false}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-120}
+      AI_MAX_INPUT_TOKENS: ${AI_MAX_INPUT_TOKENS:-12000}
+      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-2000}
+      AI_DEFAULT_THINKING: ${AI_DEFAULT_THINKING:-false}
+      AI_REASONING_EFFORT: ${AI_REASONING_EFFORT:-high}
+      AI_DAILY_TOKEN_LIMIT: ${AI_DAILY_TOKEN_LIMIT:-200000}
+      AI_DAILY_BUDGET_USD: ${AI_DAILY_BUDGET_USD:-1}
+      AI_MAX_CONCURRENCY: ${AI_MAX_CONCURRENCY:-2}
+      AI_MAX_REQUESTS_PER_MIN: ${AI_MAX_REQUESTS_PER_MIN:-10}
+      AI_PEAK_HOLIDAYS: ${AI_PEAK_HOLIDAYS:-}
+      # 个人资料库容量保护
+      LIBRARY_MAX_FILE_MB: ${LIBRARY_MAX_FILE_MB:-50}
+      LIBRARY_TOTAL_LIMIT_GB: ${LIBRARY_TOTAL_LIMIT_GB:-5}
     volumes:
       - chenji_data:/app/data
     healthcheck:

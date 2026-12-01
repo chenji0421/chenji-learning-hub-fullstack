@@ -299,6 +299,147 @@ class AboutProfile(Base):
     site_desc = Column(Text, default="")
     # 想做的事（字符串数组）
     goal_items = Column(JSON, default=list)
+    # ---- v1.7.0 首页可编辑字段（复用关于我编辑接口；全部为追加列，不影响旧数据）----
+    # 站点标题 / 副标题
+    site_title = Column(String(200), default="沉积 Learning Hub")
+    site_subtitle = Column(String(300), default="")
+    # 首页头像与封面
+    avatar_url = Column(String(500), default="")
+    cover_url = Column(String(500), default="")
+    # 首页 Markdown 正文（可在后台编辑，直接存库，不需要重新构建）
+    home_markdown = Column(Text, default="")
+    # 个人链接 [{label, url}]
+    links = Column(JSON, default=list)
+    # 快捷入口 [{label, url}]
+    quick_links = Column(JSON, default=list)
+    # 首页模块显示 / 隐藏 / 排序 [{key, title, visible, order}]
+    home_modules = Column(JSON, default=list)
     is_public = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+# ==================== v1.7.0 个人资料库 ====================
+class LibraryFolder(Base):
+    """资料库文件夹。parent_id 为空表示顶层文件夹，支持多级。"""
+
+    __tablename__ = "library_folders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(200), nullable=False)
+    parent_id = Column(Integer, nullable=True, index=True)
+    sort_order = Column(Integer, default=0)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class LibraryFile(Base):
+    """资料库条目：上传文件或网络链接。
+
+    * 文件用内部随机标识 stored_name 保存，原始名称 original_name 仅用于展示；
+    * 所有新建私人资料默认 is_public=False（仅管理员可访问）；
+    * 删除走软删除（is_deleted=True 进回收站），不立即物理删除；
+    * folder_id 为空表示放在「收集箱」。
+    kind: file（上传文件）/ link（网络资源链接）
+    """
+
+    __tablename__ = "library_files"
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String(10), default="file", nullable=False)
+    original_name = Column(String(255), nullable=False)
+    stored_name = Column(String(255), default="")
+    storage_path = Column(String(500), default="")
+    mime_type = Column(String(200), default="")
+    ext = Column(String(20), default="")
+    size = Column(Integer, default=0)
+    folder_id = Column(Integer, nullable=True, index=True)
+    tags = Column(JSON, default=list)
+    note = Column(String(500), default="")
+    link_url = Column(String(1000), default="")
+    is_favorite = Column(Boolean, default=False)
+    is_public = Column(Boolean, default=False)
+    is_deleted = Column(Boolean, default=False, index=True)
+    deleted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+# ==================== v1.7.0 统一知识笔记 ====================
+class KnowledgeNote(Base):
+    """统一知识笔记：合并旧文章与学习笔记，Markdown + LaTeX + 代码。
+
+    * source 记录来源：manual（新写）/ article（旧文章迁移）/ note_item（旧 PDF 笔记迁移）/ ai（AI 保存）；
+    * legacy_id 记录迁移来源的主键，迁移幂等（同来源同 id 只迁移一次）；
+    * 旧 articles / note_items 表完整保留（归档），不删除任何历史数据；
+    * 新笔记默认 is_public=False（私人），历史公开文章迁移时保持公开。
+    """
+
+    __tablename__ = "knowledge_notes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String(200), nullable=False)
+    summary = Column(String(500), default="")
+    content = Column(Text, default="")  # Markdown 正文
+    folder = Column(String(200), default="")  # 文件夹（简单分类）
+    tags = Column(JSON, default=list)
+    source = Column(String(20), default="manual")
+    legacy_id = Column(Integer, nullable=True, index=True)
+    # 关联的原文件（旧 PDF 笔记 / 资料库文件）
+    file_name = Column(String(255), default="")
+    file_path = Column(String(500), default="")
+    file_size = Column(Integer, default=0)
+    file_type = Column(String(20), default="")
+    library_file_id = Column(Integer, nullable=True, index=True)
+    is_public = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+# ==================== v1.7.0 DeepSeek AI 学习助手 ====================
+class AiConversation(Base):
+    """AI 对话会话。仅管理员可见，包含私人资料上下文。"""
+
+    __tablename__ = "ai_conversations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    title = Column(String(200), default="新对话")
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class AiMessage(Base):
+    """AI 对话消息。role: user / assistant。"""
+
+    __tablename__ = "ai_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(Integer, nullable=False, index=True)
+    role = Column(String(20), nullable=False)
+    content = Column(Text, default="")
+    created_at = Column(DateTime, default=utcnow)
+
+
+class AiUsageLog(Base):
+    """AI 用量记录：输入 / 输出 / 缓存 token 与费用估算，用于每日限额。
+
+    estimated_cost 是按配置单价计算的**估算值**，不是真实账单。
+    """
+
+    __tablename__ = "ai_usage_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    conversation_id = Column(Integer, nullable=True)
+    model = Column(String(100), default="")
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    cached_tokens = Column(Integer, default=0)
+    total_tokens = Column(Integer, default=0)
+    # 费用估算（美元），按官方分档单价；不是真实账单
+    estimated_cost = Column(Float, default=0.0)
+    # token 数来自上游 usage 还是本地字符估算（流式中断时上游可能不给 usage）
+    usage_estimated = Column(Boolean, default=False)
+    kind = Column(String(30), default="chat")
+    created_at = Column(DateTime, default=utcnow, index=True)

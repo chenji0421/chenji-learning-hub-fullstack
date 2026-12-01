@@ -113,11 +113,7 @@ export const api = {
   // 文章（访客只读 published；写操作在 /api/admin/articles，需管理员）
   listArticles: () => request("/api/articles"),
   getArticle: (id) => request(`/api/articles/${id}`),
-  createArticle: (payload) =>
-    request("/api/admin/articles", { method: "POST", body: JSON.stringify(payload) }),
-  updateArticle: (id, payload) =>
-    request(`/api/admin/articles/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
-  deleteArticle: (id) => request(`/api/admin/articles/${id}`, { method: "DELETE" }),
+  // 旧文章写入接口已停用（410），统一使用知识笔记
 
   // 计划（访客只读；写操作在 /api/admin/plans，按日期定位，需管理员）
   listPlans: () => request("/api/plans"),
@@ -206,39 +202,136 @@ export const api = {
   getNoteItem: (id) => request(`/api/notes/items/${id}`),
   // PDF 文件地址（新标签页打开或下载）
   noteFileUrl: (id) => `${API_BASE}/api/notes/items/${id}/file`,
-  // 分区管理（管理员）
-  createNoteSection: (payload) =>
-    request("/api/admin/notes/sections", { method: "POST", body: JSON.stringify(payload) }),
-  updateNoteSection: (id, payload) =>
-    request(`/api/admin/notes/sections/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
-  deleteNoteSection: (id) =>
-    request(`/api/admin/notes/sections/${id}`, { method: "DELETE" }),
-  // 笔记管理（管理员）
-  createNoteItem: (payload) =>
-    request("/api/admin/notes/items", { method: "POST", body: JSON.stringify(payload) }),
-  updateNoteItem: (id, payload) =>
-    request(`/api/admin/notes/items/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
-  deleteNoteItem: (id) =>
-    request(`/api/admin/notes/items/${id}`, { method: "DELETE" }),
-  // PDF 上传：创建笔记 + 上传文件一步完成
-  uploadNoteItem: (fields, file) => {
-    const fd = new FormData();
-    for (const [k, v] of Object.entries(fields)) fd.append(k, v);
-    if (file) fd.append("file", file);
-    return requestForm("/api/admin/notes/items/upload", { method: "POST", body: fd });
-  },
-  // 给已存在的笔记绑定 / 替换 PDF
-  uploadNoteFile: (id, file) => {
-    const fd = new FormData();
-    fd.append("file", file);
-    return requestForm(`/api/admin/notes/items/${id}/upload`, { method: "POST", body: fd });
-  },
-
-  // 关于我（访客只读；编辑 / 恢复默认在 /api/admin/about-profile，需管理员）
+  // 关于我 / 首页（访客只读；编辑 / 恢复默认在 /api/admin/about-profile，需管理员）
   getAboutProfile: () => request("/api/about-profile"),
   getAdminAboutProfile: () => request("/api/admin/about-profile"),
   updateAboutProfile: (payload) =>
     request("/api/admin/about-profile", { method: "PUT", body: JSON.stringify(payload) }),
   resetAboutProfile: () =>
     request("/api/admin/about-profile/reset", { method: "POST" }),
+
+  // ---------------- v1.7.0 个人资料库 ----------------
+  listLibraryFolders: () => request("/api/library/folders"),
+  createLibraryFolder: (payload) =>
+    request("/api/admin/library/folders", { method: "POST", body: JSON.stringify(payload) }),
+  updateLibraryFolder: (id, payload) =>
+    request(`/api/admin/library/folders/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteLibraryFolder: (id) =>
+    request(`/api/admin/library/folders/${id}`, { method: "DELETE" }),
+  listLibraryFiles: (params = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== "" && v !== false) qs.append(k, v);
+    }
+    const s = qs.toString();
+    return request(`/api/library/files${s ? "?" + s : ""}`);
+  },
+  getLibraryFile: (id) => request(`/api/library/files/${id}`),
+  uploadLibraryFile: (fields, file) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) {
+      if (v !== undefined && v !== null) fd.append(k, v);
+    }
+    fd.append("file", file);
+    return requestForm("/api/admin/library/upload", { method: "POST", body: fd });
+  },
+  createLibraryLink: (payload) =>
+    request("/api/admin/library/links", { method: "POST", body: JSON.stringify(payload) }),
+  updateLibraryFile: (id, payload) =>
+    request(`/api/admin/library/files/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  trashLibraryFile: (id) =>
+    request(`/api/admin/library/files/${id}`, { method: "DELETE" }),
+  restoreLibraryFile: (id) =>
+    request(`/api/admin/library/files/${id}/restore`, { method: "POST" }),
+  deleteLibraryFilePermanently: (id) =>
+    request(`/api/admin/library/files/${id}/permanent`, { method: "DELETE" }),
+  libraryDownloadUrl: (id) => `${API_BASE}/api/library/files/${id}/download`,
+  libraryPreviewUrl: (id) => `${API_BASE}/api/library/files/${id}/preview`,
+
+  // ---------------- v1.7.0 统一知识笔记 ----------------
+  listKnowledge: (params = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== "") qs.append(k, v);
+    }
+    const s = qs.toString();
+    return request(`/api/knowledge${s ? "?" + s : ""}`);
+  },
+  getKnowledge: (id) => request(`/api/knowledge/${id}`),
+  knowledgeFileUrl: (id) => `${API_BASE}/api/knowledge/${id}/file`,
+  knowledgeExportUrl: (id) => `${API_BASE}/api/knowledge/${id}/export`,
+  createKnowledge: (payload) =>
+    request("/api/admin/knowledge", { method: "POST", body: JSON.stringify(payload) }),
+  updateKnowledge: (id, payload) =>
+    request(`/api/admin/knowledge/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteKnowledge: (id) =>
+    request(`/api/admin/knowledge/${id}`, { method: "DELETE" }),
+
+  // ---------------- v1.7.0 DeepSeek AI ----------------
+  aiStatus: () => request("/api/admin/ai/status"),
+  listAiConversations: () => request("/api/admin/ai/conversations"),
+  createAiConversation: (title = "新对话") =>
+    request("/api/admin/ai/conversations", {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    }),
+  renameAiConversation: (id, title) =>
+    request(`/api/admin/ai/conversations/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ title }),
+    }),
+  deleteAiConversation: (id) =>
+    request(`/api/admin/ai/conversations/${id}`, { method: "DELETE" }),
+  listAiMessages: (id) => request(`/api/admin/ai/conversations/${id}/messages`),
+  saveAiNote: (payload) =>
+    request("/api/admin/ai/save-note", { method: "POST", body: JSON.stringify(payload) }),
 };
+
+// AI 流式对话：POST SSE，逐事件回调。返回一个可 abort 的控制器。
+// onEvent 收到后端 data: {...} 解析后的对象（delta / reasoning / usage / error / done）。
+export function streamAiChat(payload, { onEvent, signal } = {}) {
+  const promise = (async () => {
+    const res = await fetch(`${API_BASE}/api/admin/ai/chat`, {
+      ...WITH_CREDENTIALS,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      let detail = `请求失败（${res.status}）`;
+      try {
+        const data = await res.json();
+        detail = data?.detail || detail;
+      } catch (e) {
+        /* ignore */
+      }
+      throw new Error(detail);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) >= 0) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        for (const line of raw.split("\n")) {
+          if (line.startsWith("data:")) {
+            const data = line.slice(5).trim();
+            if (!data) continue;
+            try {
+              onEvent && onEvent(JSON.parse(data));
+            } catch (e) {
+              /* 忽略无法解析的片段 */
+            }
+          }
+        }
+      }
+    }
+  })();
+  return promise;
+}

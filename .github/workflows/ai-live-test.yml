@@ -1,0 +1,45 @@
+name: AI Live Smoke
+
+# 手动触发的真实 DeepSeek 冒烟测试。
+#
+# 安全边界：
+#   * 仅在 workflow_dispatch 且输入 confirm=yes 时运行，绝不随 push 自动触发；
+#   * 后端最多发起 6 次上游调用（脚本内硬上限），只消耗极少额度；
+#   * 只使用临时 SQLite / 临时数据目录与自造虚拟资料，不接触生产数据库与真实私人文件；
+#   * Key 只从 GitHub Secret 注入环境变量，脚本与日志都不会打印它。
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: '输入 yes 才会真实调用 DeepSeek（<=6 次，消耗少量额度）'
+        required: true
+        default: 'no'
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: ${{ github.event.inputs.confirm == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt reportlab
+
+      - name: Run live smoke (max 6 upstream calls)
+        env:
+          PYTHONPATH: backend
+          AI_ENABLED: "true"
+          DEEPSEEK_MODEL: deepseek-flash
+          DEEPSEEK_BASE_URL: https://api.deepseek.com
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: python tests/ai_live/run_live_smoke.py

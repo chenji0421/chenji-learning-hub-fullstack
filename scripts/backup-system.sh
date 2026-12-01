@@ -223,7 +223,7 @@ if [ "$VERIFY_LATEST" = "1" ]; then
   newest="$(ls -1t "$BASE_DIR/$VERIFY_SUBDIR"/chenji_backup_*.json 2>/dev/null | head -1 || true)"
   [ -n "$newest" ] || die "$BASE_DIR/$VERIFY_SUBDIR 下没有可校验的备份"
   collect_prod_context
-  docker run --rm -T \
+  docker run --rm \
     -v "$ROOT_DIR/scripts:/deploy-scripts:ro" \
     -v "$BASE_DIR/$VERIFY_SUBDIR:/backup-target:ro" \
     --entrypoint python "$BACKEND_IMAGE" \
@@ -321,7 +321,7 @@ if [ "$NO_PRUNE" = "1" ]; then
 fi
 
 DOCKER_RUN=(
-  docker run --rm -T
+  docker run --rm
   -v "$ROOT_DIR/scripts:/deploy-scripts:ro"
   -v "$TARGET_HOST:/backup-target"
   -v "$VOLUME_SPEC:$DATA_MOUNT:ro"

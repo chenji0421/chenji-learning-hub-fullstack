@@ -56,18 +56,16 @@ fi
 echo "  数据库路径：$DB_PATH_IN_CONTAINER"
 
 # 交叉核对：运行容器与一次性容器看到的是同一个数据库文件（同一体积）。
-live_size="$(docker exec "$BACKEND_CONTAINER" python - "$DB_PATH_IN_CONTAINER" <<'PY' 2>/dev/null
-import os, sys
-print(os.stat(sys.argv[1]).st_size)
-PY
-)" || die "无法读取运行中容器的数据库文件大小 —— 中止部署"
-oneoff_size="$(docker run --rm -T \
+live_size="$(docker exec "$BACKEND_CONTAINER" python -c \
+  'import os, sys; print(os.stat(sys.argv[1]).st_size)' \
+  "$DB_PATH_IN_CONTAINER" 2>/dev/null)" \
+  || die "无法读取运行中容器的数据库文件大小 —— 中止部署"
+oneoff_size="$(docker run --rm \
   -v "$VOLUME_SPEC:$DATA_MOUNT:ro" \
-  --entrypoint python "$BACKEND_IMAGE" - "$DB_PATH_IN_CONTAINER" <<'PY'
-import os, sys
-print(os.stat(sys.argv[1]).st_size)
-PY
-)" || die "一次性容器无法读取数据库文件 —— 可能不是同一个卷，中止部署"
+  --entrypoint python "$BACKEND_IMAGE" -c \
+  'import os, sys; print(os.stat(sys.argv[1]).st_size)' \
+  "$DB_PATH_IN_CONTAINER")" \
+  || die "一次性容器无法读取数据库文件 —— 可能不是同一个卷，中止部署"
 if [ "$live_size" != "$oneoff_size" ]; then
   echo "✗ 运行容器数据库 ${live_size} 字节，一次性容器 ${oneoff_size} 字节 —— 不是同一个卷，中止部署。" >&2
   exit 1
@@ -81,7 +79,7 @@ bash "$RELEASE_DIR/scripts/install-backup-system.sh" --init-only --base-dir "$BA
 # 2) L1：原有卷内备份（仍然 fail closed，不使用 --allow-missing）
 echo "--- L1 卷内数据库备份 ---"
 L1_ARGS=(--out "$DATA_MOUNT/backups")
-docker run --rm -T \
+docker run --rm \
   -v "$RELEASE_DIR/scripts:/deploy-scripts:ro" \
   -v "$VOLUME_SPEC:$DATA_MOUNT" \
   ${DB_URL:+-e "DATABASE_URL=$DB_URL"} \

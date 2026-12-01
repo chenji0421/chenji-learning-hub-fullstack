@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.backup.support import (
+    ROOT,
     backup_args,
     make_db,
     make_tar,
@@ -36,6 +37,20 @@ class BackupSystemTests(unittest.TestCase):
             note_relpaths=("notes/a.pdf",) if note else (),
         )
         return db, uploads
+
+    def test_docker_run_never_uses_compose_only_flags(self):
+        """`-T` 只属于 docker compose run；docker run 带上会被真实 Docker 拒绝。"""
+        import re
+
+        for name in ("backup-system.sh", "pre-deploy-backup.sh", "deploy-production.sh"):
+            text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            joined = text.replace("\\\n", " ")
+            for line in joined.splitlines():
+                if "docker run" in line:
+                    self.assertIsNone(
+                        re.search(r"\s-T(\s|$)", line),
+                        f"{name} 的 docker run 误用了 -T：{line.strip()}",
+                    )
 
     def test_backup_creates_verified_bundle_with_linked_manifest(self):
         db, uploads = self._make_fixture()

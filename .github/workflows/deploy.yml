@@ -140,14 +140,15 @@ jobs:
 
       - name: Upload release
         run: |
-          # 跨网络上传 20MB 归档：加 TCP 保活，连接停滞 60 秒内失败重试，
-          # 并用硬超时避免 scp 无进度时一直挂住（不影响生产，上传阶段尚未切换版本）。
-          scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+          # 跨网络上传 20MB 归档：正常十几秒即可完成。首次尝试硬超时 180 秒，
+          # 卡死的 scp 不会自己退出；超时/失败后自动重试一次（600 秒）。
+          # 上传阶段尚未切换版本，失败不影响生产。
+          timeout 180 scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
             -i ~/.ssh/chenji_deploy_key -P "$DEPLOY_PORT" \
             "$RUNNER_TEMP/chenji-release.tar.gz" \
             "$DEPLOY_USER@$DEPLOY_HOST:$RELEASE_ARCHIVE" || {
-              echo "Release upload stalled or failed; retrying once without keepalive timeout." >&2
+              echo "Release upload stalled or failed; retrying once with a hard timeout." >&2
               timeout 600 scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
                 -i ~/.ssh/chenji_deploy_key -P "$DEPLOY_PORT" \
                 "$RUNNER_TEMP/chenji-release.tar.gz" \

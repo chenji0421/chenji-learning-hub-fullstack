@@ -140,12 +140,22 @@ jobs:
 
       - name: Upload release
         run: |
+          # 跨网络上传 20MB 归档：加 TCP 保活，连接停滞 60 秒内失败重试，
+          # 并用硬超时避免 scp 无进度时一直挂住（不影响生产，上传阶段尚未切换版本）。
           scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
             -i ~/.ssh/chenji_deploy_key -P "$DEPLOY_PORT" \
             "$RUNNER_TEMP/chenji-release.tar.gz" \
-            "$DEPLOY_USER@$DEPLOY_HOST:$RELEASE_ARCHIVE"
+            "$DEPLOY_USER@$DEPLOY_HOST:$RELEASE_ARCHIVE" || {
+              echo "Release upload stalled or failed; retrying once without keepalive timeout." >&2
+              timeout 600 scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+                -i ~/.ssh/chenji_deploy_key -P "$DEPLOY_PORT" \
+                "$RUNNER_TEMP/chenji-release.tar.gz" \
+                "$DEPLOY_USER@$DEPLOY_HOST:$RELEASE_ARCHIVE"
+            }
           if [ -s "$RUNNER_TEMP/chenji-env-secrets" ]; then
-            scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            timeout 120 scp -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+              -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
               -i ~/.ssh/chenji_deploy_key -P "$DEPLOY_PORT" \
               "$RUNNER_TEMP/chenji-env-secrets" \
               "$DEPLOY_USER@$DEPLOY_HOST:$SECRETS_FILE"
@@ -157,6 +167,7 @@ jobs:
       - name: Deploy on server
         run: |
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=8 \
             -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
             "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_ARCHIVE='$RELEASE_ARCHIVE' SECRETS_FILE='$SECRETS_FILE' bash -s" <<'REMOTE'
           set -euo pipefail

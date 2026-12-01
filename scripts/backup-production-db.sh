@@ -8,15 +8,15 @@
 # 备份失败 → 本脚本非 0 退出 → deploy-production.sh 的 set -e 会立刻中止，
 # 既不会重建容器，也不会执行 migration。
 #
-# ★ fail closed：这里【绝不】传 --allow-missing。
-#   本站已经是在跑的正式站点，数据库必须存在。若库不见了就放行，
-#   `up -d --build` 之后 run_migrations() 会重建出一个全新的空库并当成生产库用，
-#   那是在"看起来部署成功"的表象下丢掉全部数据。任何一项不达标都要停下来叫人。
-#   （--allow-missing 只留给全新的首次安装，由人工显式执行，见 backup_db.py）
+# ★ fail closed：这里【绝不】传 --allow-missing，也【绝不】跳过卷外备份。
+#   本站已经是在跑的正式站点，数据库必须存在、卷外目录必须可用。
+#   若库不见了或 /opt/chenji-backups 不可写就放行，`up -d --build` 之后
+#   run_migrations() 会重建出一个全新的空库并当成生产库用，那是在
+#   "看起来部署成功"的表象下丢掉全部数据。任何一项不达标都要停下来叫人。
 #
-# 备份产物落在 chenji_data 命名卷里（/app/data/backups）：
-#   - 命名卷不会被 `docker compose up -d --build` 删除，容器重建也带不走它
-#   - 不放仓库目录，因为 deploy.yml 每次会把整个源码目录 mv 走换成新的
+# ★ 本脚本以「真实生产卷」为准（见 backup-context.sh）：
+#   直接从运行中的 chenji_hub_backend 读取 /app/data 的命名卷，
+#   不依赖当前目录 / compose 项目名，避免备份到另一个空卷。
 # ============================================================
 set -euo pipefail
 
@@ -26,6 +26,7 @@ cd "$ROOT_DIR"
 COMPOSE=(docker compose --env-file .env -f docker-compose.server.yml)
 BACKEND_CONTAINER=chenji_hub_backend
 BACKUP_DIR_IN_CONTAINER=/app/data/backups
+EXTERNAL_BASE="${CHENJI_BACKUP_DIR:-/opt/chenji-backups}"
 
 echo "=== 生产数据库备份（migration 之前）==="
 
@@ -56,6 +57,34 @@ if ! "${COMPOSE[@]}" run --rm -T --no-deps \
   echo "  未执行 docker compose up -d --build，migration 不会运行，生产库保持原样。" >&2
   echo "  请先查清数据库为何不可用，再重新部署。" >&2
   echo "  （若这确实是全新服务器的首次安装，请人工显式执行 backup_db.py --allow-missing）" >&2
+  exit 1
+fi
+
+# ------------------------------------------------------------------
+# v1.6.3 卷外备份：数据库 + uploads 写到 /opt/chenji-backups/pre-deploy/
+# 必须在容器重建之前完成。目录不存在时先初始化；初始化或备份失败都中止部署，
+# 任何情况下都不允许「没有卷外备份就继续」。
+# ------------------------------------------------------------------
+echo "=== 初始化卷外备份目录（只建目录，不写 crontab）==="
+if ! bash "$ROOT_DIR/scripts/install-backup-system.sh" --init-only --base-dir "$EXTERNAL_BASE"; then
+  echo "" >&2
+  echo "✗ 卷外备份目录不可用 —— 部署已中止。" >&2
+  echo "  未执行 docker compose up -d --build，生产数据保持原样。" >&2
+  exit 1
+fi
+
+echo "=== 卷外备份（$EXTERNAL_BASE，部署前，失败即中止）==="
+if ! CHENJI_BACKUP_DIR="$EXTERNAL_BASE" bash "$ROOT_DIR/scripts/backup-system.sh" pre-deploy --base-dir "$EXTERNAL_BASE"; then
+  echo "" >&2
+  echo "✗ 卷外备份失败 —— 部署已中止。" >&2
+  echo "  未执行 docker compose up -d --build，migration 不会运行，生产数据保持原样。" >&2
+  echo "  请先排查 /opt/chenji-backups 的磁盘空间、权限或 Docker 状态。" >&2
+  exit 1
+fi
+
+echo "=== 校验刚生成的卷外备份 ==="
+if ! CHENJI_BACKUP_DIR="$EXTERNAL_BASE" bash "$ROOT_DIR/scripts/backup-system.sh" verify-latest --subdir pre-deploy --base-dir "$EXTERNAL_BASE"; then
+  echo "✗ 卷外备份校验失败 —— 部署已中止。" >&2
   exit 1
 fi
 

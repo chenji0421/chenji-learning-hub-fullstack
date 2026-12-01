@@ -9,18 +9,20 @@ Chenji Learning Hub 通过 **GitHub Actions** 实现「push 到 main 自动部�
 | 文件 | 作用 |
 |---|---|
 | `.github/workflows/ci.yml` | CI：push / PR 时检查后端 `compileall` + 前端 `npm run build` |
-| `.github/workflows/deploy.yml` | CD：push 到 main 时，SSH 到服务器 `git pull` + 执行部署脚本 |
+| `.github/workflows/deploy.yml` | CD：CI 成功后打包已通过检查的源码，通过 SSH 上传到服务器并执行受控部署脚本 |
 
 ## 2. 工作原理
 
 ```
 开发者在本地 commit + push 到 main
   → GitHub Actions 触发 deploy.yml
-  → 校验 secrets（DEPLOY_USER / DEPLOY_SSH_KEY）
-  → 配置 SSH 密钥（端口固定 22，主机固定 47.242.176.227）
+  → 校验 secrets（DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY）
+  → 配置 SSH 密钥（主机来自 DEPLOY_HOST，端口来自 DEPLOY_PORT，默认 22）
   → 测试 SSH 连接（nc + ssh 密钥认证）
-  → SSH 到服务器：git pull --ff-only
-  → 执行 scripts/deploy-production.sh（Docker 重建）
+  → 只读核验生产管理员可独立登录（失败即中止）
+  → 上传发布包：卷内数据库备份 + 卷外备份（v1.6.3 起）
+  → 替换 release 目录、保留 .env、重建容器
+  → 安装 / 刷新每日自动备份任务
 ```
 
 ## 3. 需要配置的 GitHub Secrets
@@ -29,11 +31,14 @@ Chenji Learning Hub 通过 **GitHub Actions** 实现「push 到 main 自动部�
 
 | Secret | 说明 |
 |---|---|
+| `DEPLOY_HOST` | 服务器地址（当前为杭州服务器 `116.62.206.232`，以实际 Secrets 为准） |
 | `DEPLOY_USER` | 服务器上能免密部署的用户名 |
+| `DEPLOY_PORT` | SSH 端口，默认 `22` |
 | `DEPLOY_PATH` | 服务器上的项目目录，如 `/opt/chenji-learning-hub` |
 | `DEPLOY_SSH_KEY` | 部署用的 SSH **私钥**（配好公钥到服务器的 `~/.ssh/authorized_keys`） |
 
-> 注意：主机 `47.242.176.227` 和端口 `22` 已**写死**在 workflow 里，不需要配置 `DEPLOY_HOST` / `DEPLOY_PORT`（历史上曾因 secret 配错导致 `Bad port` / DNS 解析失败，已改为写死规避）。
+> 注意：主机和端口来自 `DEPLOY_HOST` / `DEPLOY_PORT` Secrets，不再写死在 workflow 里；
+> 修改服务器时只需更新 Secrets，不需要改代码。
 
 ## 4. 服务器端需要手动做的事
 
@@ -62,7 +67,7 @@ GitHub Actions 只负责**把代码拉到服务器并执行脚本**。服务器�
 
 ### Deploy on server 失败
 
-- SSH 已通，但服务器上 `git pull` 冲突或 Docker 构建失败。
+- SSH 已通，但发布包上传失败、备份闸门未通过或 Docker 构建失败。
 - 登录服务器手动执行 `./scripts/deploy-production.sh` 看具体报错。
 
 ### 页面显示旧版本

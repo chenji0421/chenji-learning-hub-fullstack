@@ -63,3 +63,19 @@ jobs:
 
       - name: Validate compose file
         run: docker compose -f docker-compose.server.yml config --quiet
+
+  backup:
+    name: Backup regression
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 仅使用临时 SQLite / 假 PDF / 假 docker-crontab，不接触任何真实数据。
+      - name: Backup and restore regression
+        run: python -m unittest discover -s tests -t . -v

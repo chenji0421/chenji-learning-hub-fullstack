@@ -74,11 +74,11 @@
 
 | 层 | 技术 |
 |---|---|
-| Frontend | React + Vite（线上托管于 Vercel） |
-| Backend | FastAPI（线上托管于 Render / 服务器） |
-| Database | 本地 SQLite · 线上 Render PostgreSQL |
+| Frontend | React + Vite（线上由 Docker + Nginx 托管） |
+| Backend | FastAPI（Docker 容器） |
+| Database | 本地 SQLite · 线上 SQLite（Docker 数据卷 `chenji_data`） |
 | Auth | 本地账号密码 + Argon2id + JWT（HttpOnly Cookie） |
-| Deploy | GitHub Actions + Docker / Nginx（服务器） |
+| Deploy | GitHub Actions + Docker Compose + Nginx（服务器） |
 
 ## 目录结构
 
@@ -132,11 +132,15 @@ chenji-learning-hub-fullstack/
 │   └── SERVER_DEPLOY.md
 ├── docs/                     # 维护文档
 │   ├── README.md             # 文档导航
-│   └── guides/               # 6 篇指南（账号登录与安全、自动部署、云部署、数据库、备份恢复、运维）
+│   └── guides/               # 指南（账号登录与安全、自动部署、云部署、数据库、备份恢复、运维）
 ├── scripts/                  # 数据备份 / 恢复脚本
-│   ├── backup_db.py          # 备份 chenji_hub.db 到 backups/
-│   └── restore_db.py         # 从 backups/ 恢复数据库
-├── backups/                  # 数据库备份目录（脚本自动生成，已 gitignore）
+│   ├── backup_db.py          # 卷内数据库备份（部署闸门）
+│   ├── backup_system.py      # 卷外备份：SQLite + 上传 PDF + SHA256 + 分层保留
+│   ├── backup-system.sh      # 宿主机入口：挂载 /opt/chenji-backups 并调用容器
+│   ├── install-backup-system.sh  # 安装每日 03:00 定时备份任务
+│   ├── restore_db.py         # 数据库列表 / 校验 / 恢复（支持隔离演练）
+│   └── restore_uploads.py    # 学习笔记 PDF 归档校验与恢复
+├── backups/                  # 本地开发数据库备份目录（已 gitignore）
 ├── docker-compose.server.yml # 服务器 Docker Compose
 ├── render.yaml               # Render 部署配置（后端服务 + PostgreSQL）
 ├── .env.example              # 环境变量模板（密钥不提交）
@@ -236,10 +240,10 @@ python scripts/set_local_password.py
 `DATABASE_URL` 默认是 `sqlite:///./chenji_hub.db`，在 `backend/` 目录下启动后端时，
 文件就落在 `backend/chenji_hub.db`。本地不需要额外的数据库服务，表在启动时自动创建。
 
-### 线上：服务器数据库（PostgreSQL）
+### 线上：服务器数据库（SQLite / Docker 卷）
 
-线上部署时，文章和计划保存在**服务器数据库**（Render PostgreSQL）里，
-通过 `DATABASE_URL` 环境变量连接，**不依赖浏览器 localStorage**。
+线上部署时，文章和计划保存在**服务器数据库**（SQLite，Docker 命名卷 `chenji_data` 里的
+`/app/data/chenji_hub.db`）里，通过 `DATABASE_URL` 环境变量连接，**不依赖浏览器 localStorage**。
 任何电脑、任何浏览器打开 https://chenji.felixfu.xyz 都能看到同一份数据，
 管理后台的增删改实时写入服务器数据库。
 
@@ -272,9 +276,16 @@ python scripts/restore_db.py
 python scripts/restore_db.py --backup chenji_hub_20260809_203000.db --yes
 ```
 
-> 建议定期备份：数据只有这一份，误删 / 误改没有撤销。手动跑或者加个计划任务（如每天定时执行 `backup_db.py`）都行。
+> 建议定期备份：数据只有这一份，误删 / 误改没有撤销。本地开发可手动跑 `backup_db.py`。
 
-> **线上数据库备份**：线上用的是 Render PostgreSQL，Render 控制台（数据库面板 → Backups）自带自动备份，建议开启。需要本地留存时，登录 Render 后用 `pg_dump` 导出即可。本地的 `backup_db.py` 只针对本地 SQLite 库，不直接操作线上数据库。
+> **线上备份（v1.6.3）**：线上是 SQLite + Docker 命名卷，数据在 `/app/data/chenji_hub.db`，
+> 学习笔记 PDF 在 `/app/data/uploads/notes/`。三层备份：
+> 1. 卷内闸门：每次部署前备份到 `/app/data/backups/`，失败即中止部署；
+> 2. 卷外自动：每天北京时间 03:00 备份到 `/opt/chenji-backups/`，包含数据库与 PDF，
+>    SHA256 + `integrity_check`，保留 30 天每日 / 12 周每周 / 12 个月每月；
+> 3. 异地 OSS：方案与成本已写入指南，尚未开通。
+>
+> 安装、恢复、隔离演练与阿里云 OSS 方案见 [数据库备份和恢复](docs/guides/数据库备份和恢复.md)。
 
 ---
 
@@ -405,9 +416,10 @@ v1.6.2 起登录只使用本站账号 + 密码，**不需要创建 GitHub OAuth 
 | `ADMIN_GITHUB_LOGIN` | `chenji0421`（遗留配置，仅用于首次标记管理员 / CLI 定位账号） |
 | `AUTH_SECRET` | 随机长字符串（`openssl rand -hex 32` 生成） |
 | `FRONTEND_URL` | `https://<前端域名>.vercel.app` |
-| `DATABASE_URL` | Render PostgreSQL 连接串（Blueprint 方式自动注入） |
+| `DATABASE_URL` | `sqlite:////app/data/chenji_hub.db`（Docker 卷内路径） |
 
-> `psycopg2-binary` 已加进 `requirements.txt`，PostgreSQL 驱动开箱即用；`database.py` 已按连接串前缀自动切换 SQLite / PostgreSQL 的连接参数。后端 CORS 白名单会自动并入 `FRONTEND_URL`，线上前端可直接跨域。
+> 线上使用 SQLite，数据库文件位于 `chenji_data` 命名卷的 `/app/data/`；备份方式见
+> [数据库备份和恢复](docs/guides/数据库备份和恢复.md)。后端 CORS 白名单会自动并入 `FRONTEND_URL`。
 
 ### 第 4 步：部署前端到 Vercel
 

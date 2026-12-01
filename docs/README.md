@@ -10,7 +10,8 @@
 | [GitHub自动部署指南](./guides/GitHub自动部署指南.md) | GitHub Actions 自动部署的原理、Secrets 配置与排查 |
 | [云服务器部署指南](./guides/云服务器部署指南.md) | 从零把全栈项目部署到云服务器（Docker + Nginx） |
 | [数据库说明](./guides/数据库说明.md) | 本地 SQLite / 线上 PostgreSQL 的数据结构与连接方式 |
-| [数据库备份和恢复](./guides/数据库备份和恢复.md) | 本地与线上的备份 / 恢复方法 |
+| [数据库备份和恢复](./guides/数据库备份和恢复.md) | v1.6.3 三层备份：首次部署前置 L2、真实生产卷、数据库/PDF 一致性、配对恢复与隔离演练 |
+| [整机灾难恢复方案](./guides/整机灾难恢复方案.md) | `.env` / `AUTH_SECRET` / SMTP / SSH 的独立保管、轮换与整机重建 Runbook（仅方案） |
 | [服务器运维手册](./guides/服务器运维手册.md) | SSH 登录、日志、更新、重启、故障排查 |
 
 ## 仓库入口

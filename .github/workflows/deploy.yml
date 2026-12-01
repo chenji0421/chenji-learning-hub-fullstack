@@ -179,14 +179,27 @@ jobs:
           parent_dir="$(dirname "$DEPLOY_PATH")"
           mkdir -p "$parent_dir"
           staging_dir="$(mktemp -d "$parent_dir/.chenji-learning-hub-release.XXXXXX")"
+          trap 'rm -rf "$staging_dir"' EXIT
           tar -xzf "$RELEASE_ARCHIVE" -C "$staging_dir"
 
-          for required_file in docker-compose.server.yml scripts/deploy-production.sh scripts/backup-production-db.sh scripts/backup_db.py; do
+          for required_file in docker-compose.server.yml scripts/deploy-production.sh scripts/backup-production-db.sh scripts/backup_db.py scripts/backup_system.py scripts/backup-system.sh scripts/backup-context.sh scripts/pre-deploy-backup.sh scripts/install-backup-system.sh scripts/restore_uploads.py scripts/restore_db.py scripts/restore_bundle.py; do
             if [ ! -f "$staging_dir/$required_file" ]; then
               echo "Release archive is missing $required_file" >&2
               exit 1
             fi
           done
+
+          # ★ v1.6.3：在替换 release 目录、重建容器、执行 migration 之前，
+          # 对运行中旧版本的真实生产卷完成 L1 + 首次 L2 备份并全量校验。
+          # 任何一步失败都在这里中止：生产版本保持原样，绝不会出现
+          # 「首次升级跳过卷外备份」的静默放行。
+          export CHENJI_PRE_DEPLOY_BACKUP_DONE=0
+          echo "=== Pre-deploy backups on the live production volume ==="
+          if ! bash "$staging_dir/scripts/pre-deploy-backup.sh" "$staging_dir"; then
+            echo "✗ Pre-deploy backup failed; production version was NOT switched." >&2
+            exit 1
+          fi
+          export CHENJI_PRE_DEPLOY_BACKUP_DONE=1
 
           backup_dir=""
           if [ -e "$DEPLOY_PATH" ]; then

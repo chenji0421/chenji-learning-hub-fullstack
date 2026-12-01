@@ -149,9 +149,12 @@ class ShellScriptTests(unittest.TestCase):
 
     def test_init_only_never_touches_crontab(self):
         base = self.root / "backups"
+        # 部署通道会导出生产 DEPLOY_PATH；staging 预检必须忽略它，按脚本位置推导。
+        env = {**self.env, "DEPLOY_PATH": str(self.root / "stale-production-path")}
         result = self._run(
             str(ROOT / "scripts" / "install-backup-system.sh"),
             "--base-dir", str(base), "--init-only",
+            env=env,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((base / "daily").is_dir())

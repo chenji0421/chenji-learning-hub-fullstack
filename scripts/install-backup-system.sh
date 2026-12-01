@@ -26,7 +26,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEPLOY_PATH="${DEPLOY_PATH:-$ROOT_DIR}"
+# 始终以脚本自身位置推导部署目录。部署通道会把生产 DEPLOY_PATH 作为环境变量
+# 传给远端 shell；部署前预检从 staging 目录调用本脚本，若沿用该变量会指向
+# 尚未更新的生产目录（新脚本还不存在）而误报“找不到备份脚本”。
+DEPLOY_PATH="$ROOT_DIR"
 BASE_DIR="${CHENJI_BACKUP_DIR:-/opt/chenji-backups}"
 BACKUP_SCRIPT="$DEPLOY_PATH/scripts/backup-system.sh"
 

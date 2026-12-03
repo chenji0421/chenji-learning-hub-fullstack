@@ -74,8 +74,10 @@ fi
 
 log "--- 本站 vhost 配置文件 ---"
 printf '  %s\n' "${FILES[@]}"
-log "--- 当前 client_max_body_size ---"
-$SUDO grep -RFn "client_max_body_size" "${FILES[@]}" 2>/dev/null || log "  （未配置，使用 nginx 默认 1m）"
+log "--- vhost 结构（listen / server_name / client_max_body_size / proxy_pass）---"
+$SUDO grep -nE '^[[:space:]]*(listen|server_name|client_max_body_size|proxy_pass)' "${FILES[@]}" 2>/dev/null || true
+log "--- 当前生效配置中的相关行（nginx -T）---"
+$SUDO nginx -T 2>/dev/null | grep -nE "server_name .*${DOMAIN}|client_max_body_size" | head -40 || true
 
 if [ "$APPLY" != "yes" ]; then
   log "READ_ONLY：未做任何修改。确认后再用 APPLY=yes 执行。"

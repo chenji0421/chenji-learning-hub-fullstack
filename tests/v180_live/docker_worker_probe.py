@@ -68,8 +68,8 @@ import uuid
 from datetime import timedelta
 
 from app.database import SessionLocal
-from app.models import LibraryFile, utcnow
-from app.kb_models import IngestJob, Document, KnowledgeNote
+from app.models import KnowledgeNote, LibraryFile, utcnow
+from app.kb_models import IngestJob, Document
 from app.services import ingest
 from app.config import LIBRARY_UPLOAD_DIR
 

@@ -312,7 +312,13 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         ):
             try:
                 model = _load_model()
-                out = [list(map(float, vec)) for vec in model.embed(texts)]
+                # 小批串行：长文档可能有很多分块，一次性编码会让单批张量
+                # 峰值过高（生产实测 OOM）。模型只加载一次，按条数分批。
+                size = max(1, int(settings.ai_embedding_batch_size or 16))
+                out: list[list[float]] = []
+                for start in range(0, len(texts), size):
+                    for vec in model.embed(texts[start : start + size]):
+                        out.append(list(map(float, vec)))
                 _last_error = None
                 return out
             finally:

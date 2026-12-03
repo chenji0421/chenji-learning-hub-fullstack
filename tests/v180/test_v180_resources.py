@@ -122,6 +122,26 @@ class EmbeddingMemoryGuardTest(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertIsNone(embeddings._model)
 
+    def test_embed_texts_splits_large_input_into_batches(self):
+        """长文档分块很多时必须小批编码，避免单批张量峰值 OOM。"""
+        sizes = []
+
+        class BatchModel:
+            def embed(self, texts):
+                sizes.append(len(texts))
+                return [[0.1, 0.2] for _ in texts]
+
+        old = settings.ai_embedding_batch_size
+        settings.ai_embedding_batch_size = 2
+        try:
+            with mock.patch.object(embeddings, "is_available", return_value=True), \
+                 mock.patch.object(embeddings, "_load_model", return_value=BatchModel()):
+                out = embeddings.embed_texts(["a", "b", "c", "d", "e"])
+            self.assertEqual(len(out), 5)
+            self.assertEqual(sizes, [2, 2, 1])
+        finally:
+            settings.ai_embedding_batch_size = old
+
     def test_busy_gate_degrades_instead_of_hanging(self):
         settings.ai_embedding_lock_wait_seconds = 0.1
         with resource_gate.heavy_gate(1.0, "test-ocr-holder"):

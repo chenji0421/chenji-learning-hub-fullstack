@@ -150,6 +150,9 @@ class Settings(BaseSettings):
     # 真实校验维度，不一致即拒绝写入索引，防止模型文件损坏 / 换错版本后
     # 把错误维度的向量静默写进库。0 表示跳过校验（不建议）。
     ai_embedding_expected_dim: int = 512
+    # 单次送入模型的文本条数。一份长文档可能有很多分块，一次性送入会让
+    # onnxruntime 的单批张量峰值顶爆 512MB 容器（生产实测被 OOM kill）。
+    ai_embedding_batch_size: int = 16
     # 模型推理线程数与缓存目录（限制 CPU 占用，避免拖慢网站）
     ai_embedding_threads: int = 1
     ai_embedding_cache_dir: str = ""

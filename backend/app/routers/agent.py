@@ -16,6 +16,7 @@ from app.database import get_db
 from app.models import LibraryFile, LibraryFolder, User, utcnow
 from app.schemas import (
     AgentAskRequest,
+    AiQuotaUpdate,
     CategoryApplyRequest,
     CategoryMergeRequest,
     CategoryMoveRequest,
@@ -25,6 +26,7 @@ from app.schemas import (
     IngestSettingsUpdate,
 )
 from app.services import (
+    access,
     agent,
     budget,
     categories,
@@ -94,6 +96,15 @@ def agent_status(
         .all()
     )
     usage = budget.snapshot(db)
+    # 向量建索引结果分布（诊断「document_embeddings=0」的真实原因）：
+    # ok=已建；unavailable=模型不可用（下载/内存/锁）；disabled=provider 未启用；
+    # skipped=无正文/无需向量；pending/None=尚未处理。
+    embedding_counts = {
+        (estatus or "pending"): n
+        for estatus, n in db.query(Document.embedding_status, func.count(Document.id))
+        .group_by(Document.embedding_status)
+        .all()
+    }
     return {
         "ai_enabled": settings.ai_enabled,
         "ai_configured": llm.is_configured(),
@@ -116,9 +127,14 @@ def agent_status(
         "category_count": len(categories.flat_tree_entries(db)),
         "knowledge_point_count": db.query(KnowledgePoint).count(),
         "relation_count": db.query(DocumentRelation).count(),
+        "embedding_counts": embedding_counts,
         "limits": {
-            "daily_token_limit": settings.ai_daily_token_limit,
-            "daily_budget_usd": settings.ai_daily_budget_usd,
+            "daily_token_limit": usage["daily_token_limit"],
+            "daily_budget_usd": usage["daily_budget_usd"],
+            "foreground_reserve_tokens": usage["foreground_reserve_tokens"],
+            "foreground_reserve_cost": usage["foreground_reserve_cost"],
+            "background_token_cap": usage["background_token_cap"],
+            "background_cost_cap": usage["background_cost_cap"],
             "max_tool_calls": settings.agent_max_tool_calls,
             "agent_timeout_seconds": settings.agent_timeout_seconds,
             "ingest_doc_token_budget": settings.ingest_doc_token_budget,
@@ -315,14 +331,34 @@ def reindex_embeddings(
             status_code=400,
             detail=embeddings.status().get("reason") or "语义向量当前不可用",
         )
+    # 已撤回 AI 授权（文件 ai_excluded / 所在文件夹 ai_disabled / 已删除）的
+    # 资料不参与向量补建，也不计入「剩余待处理」——与检索层授权边界一致。
+    excluded_ids: set[int] = set()
+    for (did,) in db.query(Document.id).all():
+        doc = db.get(Document, did)
+        if not access.document_ai_allowed(db, doc):
+            excluded_ids.add(did)
+
     if document_id is not None:
         ids = [int(document_id)]
     else:
-        ids = embeddings.stale_document_ids(db, limit=max(1, min(1000, int(limit or 200))))
+        ids = embeddings.stale_document_ids(
+            db,
+            limit=max(1, min(1000, int(limit or 200))),
+            skip_ids=excluded_ids,
+        )
     reindexed = 0
     skipped = 0
+    excluded = 0
     for did in ids:
         doc = db.get(Document, did)
+        if did in excluded_ids:
+            # 私人资料保持「未建向量」，不读取其正文、不加载内容
+            if doc is not None:
+                doc.embedding_status = "skipped"
+            excluded += 1
+            db.commit()
+            continue
         if doc is None or not doc.full_text:
             skipped += 1
             continue
@@ -345,8 +381,11 @@ def reindex_embeddings(
     return {
         "reindexed": reindexed,
         "skipped": skipped,
+        "excluded": excluded,
         "model": embeddings.status().get("version", ""),
-        "remaining_stale": len(embeddings.stale_document_ids(db, limit=1)),
+        "remaining_stale": len(
+            embeddings.stale_document_ids(db, limit=1000, skip_ids=excluded_ids)
+        ),
     }
 
 
@@ -802,6 +841,7 @@ def get_settings(
     return {
         "auto_ingest_enabled": ingest.auto_ingest_enabled(db),
         "auto_consent_at": ingest.get_setting(db, ingest.AUTO_CONSENT_KEY),
+        "ai_quota": budget.effective_limits(db),
         "notice": (
             "开启后，符合授权范围的资料文字会自动发送到 DeepSeek API 进行整理。"
             "私人敏感文件可在文件或文件夹上单独禁止 AI 处理。"
@@ -821,3 +861,38 @@ def update_settings(
         "auto_ingest_enabled": ingest.auto_ingest_enabled(db),
         "auto_consent_at": ingest.get_setting(db, ingest.AUTO_CONSENT_KEY),
     }
+
+
+@router.put("/ai-quota")
+def update_ai_quota(
+    payload: AiQuotaUpdate,
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    """修改每日 AI 额度（仅管理员）。运行时立即生效，历史用量不清零。
+
+    前台预留不能超过对应的每日上限，否则后台将无额度可用；这里显式校验并
+    给出中文提示，而不是静默把它压成 0。
+    """
+    if (
+        payload.daily_token_limit
+        and payload.foreground_reserve_tokens > payload.daily_token_limit
+    ):
+        raise HTTPException(
+            status_code=400, detail="前台 Token 预留不能超过每日 Token 总上限"
+        )
+    if (
+        payload.daily_budget_usd
+        and payload.foreground_reserve_cost_usd > payload.daily_budget_usd
+    ):
+        raise HTTPException(
+            status_code=400, detail="前台费用预留不能超过每日费用总预算"
+        )
+    limits = budget.set_limits(
+        db,
+        daily_token_limit=payload.daily_token_limit,
+        daily_budget_usd=payload.daily_budget_usd,
+        foreground_reserve_tokens=payload.foreground_reserve_tokens,
+        foreground_reserve_cost_usd=payload.foreground_reserve_cost_usd,
+    )
+    return {"ai_quota": limits}

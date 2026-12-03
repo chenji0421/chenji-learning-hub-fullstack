@@ -177,6 +177,7 @@ def _ai_call(
         tokens=est_total,
         cost=ai_client.estimate_cost_usd(est_in, max_tokens),
         max_active=max(1, settings.ai_max_concurrency),
+        kind="background",
     )
     if not rid:
         raise BudgetPaused(reason or "今日 AI 预算已达上限，任务已暂停")

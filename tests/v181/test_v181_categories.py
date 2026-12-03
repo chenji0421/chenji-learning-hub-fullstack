@@ -1206,6 +1206,89 @@ class E_RelationSafetyTest(unittest.TestCase):
             db.commit()
             db.close()
 
+    def test_48_category_move_and_merge_do_not_widen_ai_access(self):
+        """移动 / 合并分类只改元数据，不改变文件 AI 排除与授权范围（隐私边界）。"""
+        from app.services import access
+
+        file_id, doc_id = _upload_and_process(
+            "人体生理学 细胞膜离子通道与动作电位的内容。", "权限边界.md"
+        )
+        db = SessionLocal()
+        try:
+            doc = db.get(Document, doc_id)
+            lib = db.get(LibraryFile, file_id)
+            lib.ai_excluded = True  # 用户把该文件排除出 AI 处理
+            root = self._root(db)
+            root_id, root_name = root.id, root.name
+            doc_cat = categories.resolve_category_path(db, [root_name, "权限文档分类"])
+            move_parent = categories.resolve_category_path(db, [root_name, "权限父级"])
+            merge_target = categories.resolve_category_path(db, [root_name, "合并目标"])
+            db.commit()
+            doc.category_id = doc_cat.id
+            db.commit()
+            doc_cat_id = doc_cat.id
+            move_parent_id = move_parent.id
+            merge_target_id = merge_target.id
+            self.assertFalse(access.file_ai_allowed(db, file_id))
+            self.assertFalse(access.document_ai_allowed(db, doc))
+        finally:
+            db.close()
+
+        auth = support.auth_cookies(_admin_token())
+        # 移动：把文档所在分类挂到父级下
+        r = client.put(
+            f"/api/admin/agent/categories/{doc_cat_id}/move",
+            cookies=auth,
+            json={"parent_id": move_parent_id},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        # 合并：把这些分类合并到目标分类（元数据层面）
+        r2 = client.post(
+            f"/api/admin/agent/categories/{merge_target_id}/merge",
+            cookies=auth,
+            json={"target_ids": [doc_cat_id]},
+        )
+        self.assertEqual(r2.status_code, 200, r2.text)
+
+        # 移动 + 合并之后：文件 AI 排除标记仍为真，授权判定仍为否
+        check = SessionLocal()
+        try:
+            lib2 = check.get(LibraryFile, file_id)
+            self.assertTrue(lib2.ai_excluded, "分类移动 / 合并不得清除文件 AI 排除标记")
+            doc2 = check.query(Document).filter(Document.library_file_id == file_id).first()
+            self.assertIsNotNone(doc2)
+            self.assertFalse(access.file_ai_allowed(check, file_id))
+            self.assertFalse(access.document_ai_allowed(check, doc2))
+            # 分类镜像文件夹也不得被自动禁用 AI
+            for f in (
+                check.query(LibraryFolder)
+                .filter(LibraryFolder.category_id.in_([doc_cat_id, move_parent_id, merge_target_id]))
+                .all()
+            ):
+                self.assertFalse(f.ai_disabled, "分类镜像文件夹不应被自动禁用 AI")
+        finally:
+            check.close()
+
+        # 清理本次建立的分类子树与镜像文件夹（测试库最终丢弃，容忍孤儿关联）
+        clean = SessionLocal()
+        try:
+            subtree = categories.descendants(clean, root_id)
+            for c in subtree:
+                for folder in clean.query(LibraryFolder).filter(
+                    LibraryFolder.category_id == c.id
+                ).all():
+                    clean.delete(folder)
+            for c in subtree:
+                clean.delete(c)
+            root2 = clean.get(KnowledgeCategory, root_id)
+            if root2 is not None:
+                clean.delete(root2)
+            clean.commit()
+        except Exception:
+            clean.rollback()
+        finally:
+            clean.close()
+
 
 def _count_categories() -> int:
     db = SessionLocal()

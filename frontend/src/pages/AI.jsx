@@ -42,6 +42,14 @@ export default function AI({ user }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [quotaOpen, setQuotaOpen] = useState(false);
+  const [quotaBusy, setQuotaBusy] = useState(false);
+  const [quotaForm, setQuotaForm] = useState({
+    daily_token_limit: 2000000,
+    daily_budget_usd: 1,
+    foreground_reserve_tokens: 200000,
+    foreground_reserve_cost_usd: 0.2,
+  });
   const [jobs, setJobs] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -301,6 +309,39 @@ export default function AI({ user }) {
       loadStatus();
     } catch (e) {
       setError(e.message);
+    }
+  };
+
+  const openQuotaEditor = () => {
+    const l = status?.limits || {};
+    setQuotaForm({
+      daily_token_limit: l.daily_token_limit ?? 2000000,
+      daily_budget_usd: l.daily_budget_usd ?? 1,
+      foreground_reserve_tokens: l.foreground_reserve_tokens ?? 200000,
+      foreground_reserve_cost_usd: l.foreground_reserve_cost ?? 0.2,
+    });
+    setQuotaOpen((v) => !v);
+  };
+
+  const saveQuota = async () => {
+    setError("");
+    setQuotaBusy(true);
+    try {
+      const r = await api.agentUpdateQuota(quotaForm);
+      const q = r.ai_quota || {};
+      setNotice(
+        `AI 额度已更新：每日 ${Number(q.daily_token_limit || 0).toLocaleString()} tokens / ` +
+          `预算 $${q.daily_budget_usd}，前台预留 ${Number(
+            q.foreground_reserve_tokens || 0
+          ).toLocaleString()} tokens。`
+      );
+      setQuotaOpen(false);
+      loadStatus();
+      api.agentSettings().then(setSettings).catch(() => {});
+    } catch (e) {
+      setError(e.message || "更新额度失败");
+    } finally {
+      setQuotaBusy(false);
     }
   };
 
@@ -603,6 +644,28 @@ export default function AI({ user }) {
           有 {status.stale_index_documents} 份资料的索引版本较旧，可对相应资料点「重新整理」重建索引。
         </div>
       )}
+      {status?.document_count > 0 && status?.embedding_counts && (
+        <div className="notice notice-muted">
+          向量索引：
+          {`已建 ${status.embedding_counts.ok || 0} 份`}
+          {status.embedding_counts.disabled
+            ? ` · provider 未启用 ${status.embedding_counts.disabled} 份`
+            : ""}
+          {status.embedding_counts.unavailable
+            ? ` · 模型不可用 ${status.embedding_counts.unavailable} 份`
+            : ""}
+          {status.embedding_counts.skipped
+            ? ` · 无正文跳过 ${status.embedding_counts.skipped} 份`
+            : ""}
+          {status.embedding_counts.pending
+            ? ` · 待处理 ${status.embedding_counts.pending} 份`
+            : ""}
+          。
+          {semantic?.available
+            ? "可点右上角「重建语义索引」补建（复用已解析文本，不重新 OCR / 不调用 DeepSeek）。"
+            : "语义检索当前不可用，修复模型后同样可重建索引。"}
+        </div>
+      )}
       {error && <div className="notice notice-error">{error}</div>}
       {notice && <div className="notice">{notice}</div>}
 
@@ -863,10 +926,104 @@ export default function AI({ user }) {
                 估算 ${Number(status.usage_today?.cost || 0).toFixed(4)} / 预算 $
                 {status.limits?.daily_budget_usd}
               </div>
+              {status.limits?.foreground_reserve_tokens ? (
+                <div className="ai-usage-note">
+                  前台问答预留 {Number(status.limits.foreground_reserve_tokens).toLocaleString()} tokens
+                  （${Number(status.limits.foreground_reserve_cost || 0).toFixed(2)}）；
+                  后台整理每日最多用到{" "}
+                  {status.limits.background_token_cap == null
+                    ? "不限"
+                    : Number(status.limits.background_token_cap).toLocaleString()}{" "}
+                  tokens。
+                </div>
+              ) : null}
               <div className="ai-usage-note">
                 按官方 {status.model} 单价估算，仅供参考，非真实账单。Agent 单次最多调用{" "}
                 {status.limits?.max_tool_calls} 次工具。
               </div>
+              {isAdmin && (
+                <button type="button" className="btn btn-sm" onClick={openQuotaEditor}>
+                  {quotaOpen ? "收起额度设置" : "调整 AI 额度"}
+                </button>
+              )}
+              {quotaOpen && (
+                <div className="ai-quota-form">
+                  <label>
+                    每日 Token 总上限
+                    <input
+                      type="number"
+                      min="0"
+                      value={quotaForm.daily_token_limit}
+                      onChange={(e) =>
+                        setQuotaForm((f) => ({ ...f, daily_token_limit: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    每日费用预算（美元）
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      value={quotaForm.daily_budget_usd}
+                      onChange={(e) =>
+                        setQuotaForm((f) => ({ ...f, daily_budget_usd: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    前台问答预留 Token
+                    <input
+                      type="number"
+                      min="0"
+                      value={quotaForm.foreground_reserve_tokens}
+                      onChange={(e) =>
+                        setQuotaForm((f) => ({
+                          ...f,
+                          foreground_reserve_tokens: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    前台预留费用（美元）
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.05"
+                      value={quotaForm.foreground_reserve_cost_usd}
+                      onChange={(e) =>
+                        setQuotaForm((f) => ({
+                          ...f,
+                          foreground_reserve_cost_usd: Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </label>
+                  <p className="ai-usage-note">
+                    后台自动整理最多用到「每日上限 − 前台预留」，保证问答额度不被批量整理吃光；
+                    修改立即生效，历史用量记录不会清零。
+                  </p>
+                  <div className="ai-quota-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={saveQuota}
+                      disabled={quotaBusy}
+                    >
+                      {quotaBusy ? "保存中…" : "保存额度"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setQuotaOpen(false)}
+                      disabled={quotaBusy}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </aside>

@@ -1236,6 +1236,28 @@ class EmbeddingFilterTest(unittest.TestCase):
             db.close()
 
 
+class CitationLocatorTest(unittest.TestCase):
+    """文档级检索结果也要带真实分块定位（Markdown 没有页码时靠 chunk_id）。"""
+
+    def test_search_documents_and_citations_keep_chunk_locator(self):
+        _file_id, doc_id = _processed_doc("引用定位测试：光合作用的能量转换。")
+        db = SessionLocal()
+        try:
+            docs = retrieval.search_documents(db, "光合作用", limit=5)
+            self.assertTrue(docs)
+            hit = next(d for d in docs if d["document_id"] == doc_id)
+            self.assertIsNotNone(hit.get("chunk_id"))
+            acc = {}
+            agent._collect_citations({"documents": docs}, acc)
+            located = [
+                c for c in acc.values()
+                if c.get("page") is not None or c.get("section") or c.get("chunk_id") is not None
+            ]
+            self.assertTrue(located)
+        finally:
+            db.close()
+
+
 class AgentCancellationTest(unittest.TestCase):
     """停止生成 / 断线：取消在途请求、记录估算用量、释放跨进程预留。"""
 

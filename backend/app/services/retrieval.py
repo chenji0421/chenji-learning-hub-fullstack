@@ -162,6 +162,7 @@ def search_documents(db: Session, query: str, limit: int = 6, expand: bool = Tru
             "library_file_id": h.get("library_file_id"),
             "best_page": h.get("page_start"),
             "best_section": h.get("section"),
+            "chunk_id": h.get("chunk_id"),
             "snippet": (h.get("text") or "")[:300],
             "match_count": 1,
             "score": h.get("score", 0.0),

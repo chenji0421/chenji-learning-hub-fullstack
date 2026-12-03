@@ -124,7 +124,13 @@ def main() -> int:
         return 0
     cleanup()
     try:
-        docker("build", "-t", IMAGE, "-f", "deploy/backend.Dockerfile", ".")
+        # GitHub 海外 runner 访问阿里云镜像可能极慢；CI 明确改用 PyPI。
+        docker(
+            "build", "-t", IMAGE, "-f", "deploy/backend.Dockerfile",
+            "--build-arg", "PIP_INDEX_URL=https://pypi.org/simple",
+            "--build-arg", "PIP_TRUSTED_HOST=pypi.org",
+            ".",
+        )
         docker("network", "create", NET)
         docker("volume", "create", VOL)
 

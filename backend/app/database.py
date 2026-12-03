@@ -86,12 +86,28 @@ _guard_test_database()
 
 # SQLite 需要 check_same_thread=False 才能在 FastAPI 的多线程环境使用
 connect_args = (
-    {"check_same_thread": False}
+    {"check_same_thread": False, "timeout": 30}
     if settings.database_url.startswith("sqlite")
     else {}
 )
 
 engine = create_engine(settings.database_url, connect_args=connect_args)
+
+# v1.8.0：API 进程与后台 Worker 共用同一个 SQLite 文件。
+# WAL 允许读写并发，busy_timeout 让短时写锁冲突自动等待而不是立刻报错。
+if settings.database_url.startswith("sqlite"):
+    from sqlalchemy import event
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _record):  # pragma: no cover - 连接级设置
+        try:
+            cur = dbapi_conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL")
+            cur.execute("PRAGMA synchronous=NORMAL")
+            cur.execute("PRAGMA busy_timeout=15000")
+            cur.close()
+        except Exception:
+            pass
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -422,3 +438,69 @@ def run_v170_migrations() -> None:
         session.commit()
     finally:
         session.close()
+
+
+def run_v180_migrations() -> None:
+    """v1.8.0 幂等迁移：AI 授权标记列 + FTS 索引表 + 默认设置。
+
+    * 只给已有表追加列（不删不改旧数据）；
+    * FTS5 虚拟表由索引层创建，缺失时检索自动回退 LIKE；
+    * 新表由 create_all 建表（main / worker 启动时执行）。
+    """
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+
+    with engine.begin() as conn:
+        if "library_files" in tables:
+            cols = {c["name"] for c in inspector.get_columns("library_files")}
+            if "ai_excluded" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE library_files "
+                        "ADD COLUMN ai_excluded BOOLEAN NOT NULL DEFAULT FALSE"
+                    )
+                )
+        if "library_folders" in tables:
+            cols = {c["name"] for c in inspector.get_columns("library_folders")}
+            if "ai_disabled" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE library_folders "
+                        "ADD COLUMN ai_disabled BOOLEAN NOT NULL DEFAULT FALSE"
+                    )
+                )
+        if "documents" in tables:
+            cols = {c["name"] for c in inspector.get_columns("documents")}
+            if "source_id" not in cols:
+                conn.execute(text("ALTER TABLE documents ADD COLUMN source_id INTEGER"))
+            if "index_version" not in cols:
+                conn.execute(
+                    text("ALTER TABLE documents ADD COLUMN index_version VARCHAR(80) DEFAULT ''")
+                )
+        if "ingest_jobs" in tables:
+            cols = {c["name"] for c in inspector.get_columns("ingest_jobs")}
+            if "classify_cache" not in cols:
+                conn.execute(text("ALTER TABLE ingest_jobs ADD COLUMN classify_cache TEXT"))
+            if "summarize_cache" not in cols:
+                conn.execute(text("ALTER TABLE ingest_jobs ADD COLUMN summarize_cache TEXT"))
+            if "heartbeat_at" not in cols:
+                conn.execute(text("ALTER TABLE ingest_jobs ADD COLUMN heartbeat_at DATETIME"))
+        if "agent_runs" in tables:
+            cols = {c["name"] for c in inspector.get_columns("agent_runs")}
+            if "citations" not in cols:
+                conn.execute(text("ALTER TABLE agent_runs ADD COLUMN citations JSON"))
+        if "app_settings" in tables:
+            conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO app_settings (key, value, updated_at) "
+                    "VALUES ('auto_ingest_enabled', 'false', :ts)"
+                ),
+                {"ts": _utcnow_str()},
+            )
+
+    try:
+        from app.services import indexing
+
+        indexing.ensure_fts_schema(engine)
+    except Exception:
+        pass

@@ -65,9 +65,9 @@ SAFE_DEFAULT_CONTENT = {
     ),
     "links": [],
     "quick_links": [
-        {"label": "知识笔记", "url": "#/knowledge"},
+        {"label": "知识库", "url": "#/knowledge"},
         {"label": "资料库", "url": "#/library"},
-        {"label": "AI 学习助手", "url": "#/ai"},
+        {"label": "知识 Agent", "url": "#/ai"},
     ],
     "home_modules": [
         {"key": "about", "title": "关于我", "visible": True, "order": 1},

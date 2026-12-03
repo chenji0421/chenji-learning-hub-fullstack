@@ -10,10 +10,18 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app import kb_models  # noqa: F401  （注册 v1.8.0 新表，必须在 create_all 之前）
 from app.config import LIBRARY_UPLOAD_DIR, NOTES_UPLOAD_DIR, settings
-from app.database import Base, engine, run_migrations, run_v170_migrations
+from app.database import (
+    Base,
+    engine,
+    run_migrations,
+    run_v170_migrations,
+    run_v180_migrations,
+)
 from app.routers import (
     about_profile,
+    agent,
     ai,
     articles,
     auth,
@@ -37,6 +45,9 @@ run_migrations()
 
 # v1.7.0 幂等迁移：首页可编辑字段 + 旧文章 / PDF 笔记迁移为统一知识笔记
 run_v170_migrations()
+
+# v1.8.0 幂等迁移：AI 授权标记列 + FTS 索引 + 默认设置
+run_v180_migrations()
 
 # 确保上传目录存在（学习笔记 PDF、资料库文件）
 NOTES_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -122,6 +133,7 @@ app.include_router(about_profile.router)
 app.include_router(library.router)
 app.include_router(knowledge.router)
 app.include_router(ai.router)
+app.include_router(agent.router)
 
 
 @app.get("/")

@@ -25,6 +25,10 @@ backend/data/
 uploads/
 *.pdf
 
+# ---------- 测试产物（CI 以 artifact 形式上传，不提交） ----------
+tests/v180_live/screenshots/
+*.log
+
 # ---------- 编辑器 / 系统 ----------
 .vscode/
 .idea/

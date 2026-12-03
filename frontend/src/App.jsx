@@ -27,8 +27,8 @@ function parseHash() {
 const MAIN_NAV = [
   { key: "", label: "首页", icon: "home" },
   { key: "library", label: "资料库", icon: "library" },
-  { key: "knowledge", label: "知识笔记", icon: "notes" },
-  { key: "ai", label: "AI 学习助手", icon: "ai" },
+  { key: "knowledge", label: "知识库", icon: "notes" },
+  { key: "ai", label: "知识 Agent", icon: "ai" },
 ];
 
 export default function App() {

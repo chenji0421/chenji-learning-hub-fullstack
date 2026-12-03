@@ -1,0 +1,178 @@
+name: v180 Verify (isolated)
+
+# 隔离验证分支专用：绝不部署、绝不合并 main。
+# 触发：push 到 v180-verify / 手动 workflow_dispatch。
+# 只做验证：服务器只读探测、全量回归、真实 OCR / 向量 / Docker / 浏览器 E2E。
+on:
+  push:
+    branches: [v180-verify, v180-verify-1203]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chenji-v180-verify
+  cancel-in-progress: false
+
+jobs:
+  server-info:
+    name: Server resources (read-only)
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[server-info]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Configure SSH
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/chenji_deploy_key
+          chmod 600 ~/.ssh/chenji_deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+      - name: Collect read-only server facts
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s" <<'REMOTE'
+          set +e
+          echo "=== HOST ==="
+          uname -srm; echo "nproc=$(nproc)"
+          lscpu 2>/dev/null | grep -E '^(Architecture|Model name|CPU\(s\))' || true
+          echo "=== MEMORY ==="; free -h 2>/dev/null || true
+          grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo || true
+          echo "=== DISK ==="; df -h / /opt 2>/dev/null || df -h /
+          echo "=== DOCKER ==="; docker version --format 'server={{.Server.Version}}' 2>/dev/null || true
+          docker ps --format 'table {{.Names}}\t{{.Status}}' 2>/dev/null || true
+          docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' 2>/dev/null || true
+          echo "=== CRON BACKUPS ==="
+          ls -lt /opt/chenji-backups/daily 2>/dev/null | head -8 || true
+          echo "--- log tail ---"
+          tail -40 /opt/chenji-backups/logs/backup.log 2>/dev/null || echo "backup log not readable by deploy user"
+          echo "=== BACKUP VERIFY ==="
+          bash /opt/chenji-learning-hub/scripts/backup-system.sh verify-latest --subdir daily 2>&1 | tail -20 || true
+          echo "=== SQLITE JOURNAL MODE ==="
+          docker exec chenji_hub_backend python -c "import sqlite3;print(sqlite3.connect('/app/data/chenji_hub.db').execute('PRAGMA journal_mode').fetchone())" 2>/dev/null || true
+          echo "=== END ==="
+          REMOTE
+
+  tests:
+    name: Linux full regression (POSIX + OCR)
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system OCR packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng poppler-utils fonts-noto-cjk
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt reportlab
+      - name: Backend compile + import
+        working-directory: backend
+        run: python -m compileall app && python -c "import app.main"
+      - name: Full backend regression (Linux, includes POSIX + real OCR test)
+        run: python -m unittest discover -s tests -t . -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend build
+        working-directory: frontend
+        run: npm ci && npm run build
+
+  ocr:
+    name: Real OCR probe
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install OCR engine + deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng poppler-utils fonts-noto-cjk
+          pip install -r backend/requirements.txt reportlab
+      - name: Run OCR probe
+        run: python tests/v180_live/ocr_probe.py
+
+  semantic:
+    name: Real semantic embedding probe
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend deps (incl. fastembed)
+        run: pip install -r backend/requirements.txt
+      - name: Run semantic probe (HF direct, fallback mirror)
+        run: |
+          python tests/v180_live/semantic_probe.py || {
+            echo "direct HF failed, retrying with hf-mirror.com";
+            HF_ENDPOINT=https://hf-mirror.com python tests/v180_live/semantic_probe.py
+          }
+
+  docker:
+    name: Docker backend + worker probe
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run docker worker probe
+        run: python tests/v180_live/docker_worker_probe.py
+
+  browser:
+    name: Browser E2E (desktop + mobile)
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend deps + playwright
+        run: |
+          pip install -r backend/requirements.txt
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend against test API
+        working-directory: frontend
+        env:
+          VITE_API_URL: http://127.0.0.1:18000
+        run: npm ci && npm run build
+      - name: Run browser E2E
+        run: python tests/v180_live/browser_e2e.py
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v180-screenshots
+          path: tests/v180_live/screenshots/
+          if-no-files-found: warn

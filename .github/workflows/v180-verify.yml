@@ -111,12 +111,17 @@ jobs:
           set +e
           echo "=== DRY RUN ==="
           docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python scripts/ops_backfill_embeddings.py --dry-run
-          for i in 1 2 3 4 5 6 7 8; do
+          for i in $(seq 1 16); do
             echo "=== BATCH $i ==="
-            docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python scripts/ops_backfill_embeddings.py --batch 5
+            # 每批 2 份、独立进程：进程退出即完全释放模型内存，避免同进程
+            # 反复加载导致 cgroup 触顶被 OOM kill（rc=137）。
+            docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python scripts/ops_backfill_embeddings.py --batch 2
             rc=$?
             echo "batch_rc=$rc"
-            [ $rc -ne 0 ] && break
+            [ $rc -eq 2 ] && break
+            # rc=3 表示个别文档失败但可继续；rc=137 也继续下一批（进度已提交）
+            grep_free=$(free -m | awk '/^Mem:/{print $7}')
+            echo "host_available_mb=$grep_free"
           done
           echo "=== FINAL DB ==="
           docker exec chenji_hub_backend python -c "import sqlite3; c=sqlite3.connect('/app/data/chenji_hub.db'); print('emb_rows=', c.execute('select count(*) from document_embeddings').fetchone()[0]); print('models=', c.execute('select model, dim, count(*) from document_embeddings group by model, dim').fetchall()); print('status=', c.execute('select embedding_status, count(*) from documents group by embedding_status').fetchall())"

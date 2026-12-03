@@ -11,6 +11,13 @@ ENV PIP_DEFAULT_TIMEOUT=120
 
 WORKDIR /app/backend
 
+# 本地 OCR / 扫描 PDF 渲染所需系统组件（tesseract 简体中文 + 英文，poppler 渲染 PDF 页面）。
+# 仅本地识别，不上传任何内容到第三方 OCR 服务。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir --retries 5 --upgrade pip \
     && pip install --no-cache-dir --retries 5 -r requirements.txt

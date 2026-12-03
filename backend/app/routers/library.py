@@ -32,8 +32,10 @@ from app.schemas import (
     LibraryFolderRead,
     LibraryFolderUpdate,
     LibraryLinkCreate,
+    LibraryTextCreate,
 )
 from app.models import utcnow
+from app.services import ingest as ingest_service
 
 router = APIRouter(prefix="/api", tags=["library"])
 
@@ -220,9 +222,15 @@ def update_folder(
         raise HTTPException(status_code=404, detail="文件夹不存在")
     if payload.parent_id == folder_id:
         raise HTTPException(status_code=400, detail="文件夹不能作为自己的父级")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    data = payload.model_dump(exclude_unset=True)
+    became_disabled = data.get("ai_disabled") is True and not folder.ai_disabled
+    for field, value in data.items():
         setattr(folder, field, value)
     db.commit()
+    if became_disabled:
+        # 文件夹禁止 AI：清理其中所有资料的派生索引（原始文件与人工笔记保留）
+        for f in db.query(LibraryFile).filter(LibraryFile.folder_id == folder_id).all():
+            ingest_service.purge_derived_for_file(db, f.id)
     db.refresh(folder)
     return folder
 
@@ -432,6 +440,11 @@ def upload_file(
     db.add(record)
     db.commit()
     db.refresh(record)
+    # v1.8.0：若已开启自动整理授权且文件 / 文件夹未被禁用，上传后自动入队。
+    # 仅创建任务，实际处理由独立 Worker 完成（浏览器关闭不影响）。
+    ingest_service.maybe_auto_enqueue(db, record)
+    db.commit()
+    db.refresh(record)
     return record
 
 
@@ -462,6 +475,65 @@ def create_link(
     return record
 
 
+@router.post("/admin/library/text", response_model=LibraryFileRead, status_code=201)
+def create_text(
+    payload: LibraryTextCreate,
+    db: Session = Depends(get_db),
+    _admin=Depends(auth_service.require_admin),
+):
+    """直接粘贴文字到资料库。
+
+    文本保存为一个真实的 .txt 文件（随机内部标识），从而复用既有的解析 / 索引 /
+    自动整理 / 预览 / 下载 / 备份链路，不需要新的数据模型或解析分支。
+    """
+    content = payload.content or ""
+    if not content.strip():
+        raise HTTPException(status_code=400, detail="粘贴内容不能为空")
+    if payload.folder_id is not None and db.get(LibraryFolder, payload.folder_id) is None:
+        raise HTTPException(status_code=400, detail="目标文件夹不存在")
+
+    data = content.encode("utf-8")
+    max_bytes = int(settings.library_max_file_mb * 1024 * 1024)
+    if len(data) > max_bytes:
+        raise HTTPException(
+            status_code=413, detail=f"粘贴内容不能超过 {settings.library_max_file_mb}MB"
+        )
+    _ensure_capacity(db, len(data))
+
+    stored = f"{uuid4().hex}.txt"
+    dest = LIBRARY_UPLOAD_DIR / stored
+    LIBRARY_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        dest.write_bytes(data)
+    except OSError:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail="保存粘贴内容失败")
+
+    title = (payload.title or "粘贴文本").strip()[:240] or "粘贴文本"
+    record = LibraryFile(
+        kind="file",
+        original_name=f"{title}.txt"[:255],
+        stored_name=stored,
+        storage_path=str(dest),
+        mime_type="text/plain; charset=utf-8",
+        ext="txt",
+        size=len(data),
+        folder_id=payload.folder_id,
+        tags=[str(t).strip() for t in (payload.tags or []) if str(t).strip()],
+        note="",
+        is_public=payload.is_public,
+        is_favorite=False,
+        is_deleted=False,
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    ingest_service.maybe_auto_enqueue(db, record)
+    db.commit()
+    db.refresh(record)
+    return record
+
+
 @router.put("/admin/library/files/{file_id}", response_model=LibraryFileRead)
 def update_file(
     file_id: int,
@@ -481,6 +553,18 @@ def update_file(
             value = value[:255]
         setattr(file, field, value)
     db.commit()
+    # 禁止 AI / 移入禁止 AI 的文件夹 → 清理派生索引
+    excluded_now = file.ai_excluded
+    if file.folder_id is not None:
+        folder = db.get(LibraryFolder, file.folder_id)
+        if folder is not None and folder.ai_disabled:
+            excluded_now = True
+    if excluded_now:
+        ingest_service.purge_derived_for_file(db, file.id)
+    else:
+        # 重新允许 AI 且已开启自动整理 → 重新入队
+        ingest_service.maybe_auto_enqueue(db, file)
+    db.commit()
     db.refresh(file)
     return file
 
@@ -498,6 +582,8 @@ def trash_file(
     file.is_deleted = True
     file.deleted_at = utcnow()
     db.commit()
+    # 删除资料时同步更新知识索引（派生数据），人工笔记内容保留
+    ingest_service.purge_derived_for_file(db, file.id)
 
 
 @router.post("/admin/library/files/{file_id}/restore", response_model=LibraryFileRead)
@@ -511,6 +597,9 @@ def restore_file(
         raise HTTPException(status_code=404, detail="文件不存在")
     file.is_deleted = False
     file.deleted_at = None
+    db.commit()
+    # 恢复后按授权范围重新整理（此前删除时已清理派生索引）
+    ingest_service.maybe_auto_enqueue(db, file)
     db.commit()
     db.refresh(file)
     return file
@@ -539,5 +628,6 @@ def delete_file_permanently(
                 target.unlink(missing_ok=True)
             except OSError:
                 pass
+    ingest_service.purge_derived_for_file(db, file.id)
     db.delete(file)
     db.commit()

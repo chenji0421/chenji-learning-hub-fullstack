@@ -37,6 +37,7 @@ export default function Library({ user }) {
   const [previewText, setPreviewText] = useState("");
   const [editing, setEditing] = useState(null);
   const [linkForm, setLinkForm] = useState(null);
+  const [textForm, setTextForm] = useState(null);
   const [folderForm, setFolderForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const fileInput = useRef(null);
@@ -156,6 +157,7 @@ export default function Library({ user }) {
         note: editing.note || "",
         is_public: !!editing.is_public,
         is_favorite: !!editing.is_favorite,
+        ai_excluded: !!editing.ai_excluded,
       });
       setEditing(null);
       loadFiles();
@@ -181,9 +183,28 @@ export default function Library({ user }) {
     }
   };
 
+  const createText = async () => {
+    try {
+      await api.createLibraryText({
+        title: textForm.title || "粘贴文本",
+        content: textForm.content,
+        folder_id: view.startsWith("folder:") ? Number(view.split(":")[1]) : null,
+        tags: (textForm.tags || "").split(",").map((s) => s.trim()).filter(Boolean),
+        is_public: !!textForm.is_public,
+      });
+      setTextForm(null);
+      loadFiles();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
   const createFolder = async () => {
     try {
-      await api.createLibraryFolder({ name: folderForm.name });
+      await api.createLibraryFolder({
+        name: folderForm.name,
+        ai_disabled: !!folderForm.ai_disabled,
+      });
       setFolderForm(null);
       loadFolders();
     } catch (e) {
@@ -241,7 +262,10 @@ export default function Library({ user }) {
             <button type="button" className="btn btn-sm" onClick={() => setLinkForm({ original_name: "", link_url: "", tags: "", note: "", is_public: false })}>
               <Icon name="link" size={16} />添加链接
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setFolderForm({ name: "" })}>
+            <button type="button" className="btn btn-sm" onClick={() => setTextForm({ title: "", content: "", tags: "", is_public: false })}>
+              <Icon name="notes" size={16} />粘贴文字
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setFolderForm({ name: "", ai_disabled: false })}>
               <Icon name="folderPlus" size={16} />新建文件夹
             </button>
           </div>
@@ -263,6 +287,22 @@ export default function Library({ user }) {
                 <button type="button" className="library-nav-item" onClick={() => setView(`folder:${f.id}`)}>
                   <Icon name="folder" size={17} />
                   <span>{f.name}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`icon-btn${f.ai_disabled ? " fav-on" : ""}`}
+                  title={f.ai_disabled ? "该文件夹禁止 AI 处理（点击允许）" : "点击禁止 AI 处理此文件夹"}
+                  onClick={async () => {
+                    try {
+                      await api.updateLibraryFolder(f.id, { ai_disabled: !f.ai_disabled });
+                      loadFolders();
+                      loadFiles();
+                    } catch (e) {
+                      setError(e.message);
+                    }
+                  }}
+                >
+                  <Icon name="ai" size={14} />
                 </button>
                 <button type="button" className="icon-btn" onClick={() => deleteFolder(f)} aria-label="删除文件夹">
                   <Icon name="trash" size={14} />
@@ -316,6 +356,9 @@ export default function Library({ user }) {
                       )}
                       {f.is_favorite && <Icon name="star" size={14} className="fav-on" />}
                       {f.is_public && <span className="pill pill-public">公开</span>}
+                      {f.ai_excluded && (
+                        <span className="pill" title="仅存储，不索引，不发送外部 AI">未纳入 AI</span>
+                      )}
                     </div>
                     <div className="library-item-meta">
                       {f.kind === "file" ? `${f.ext?.toUpperCase() || "文件"} · ${humanSize(f.size)}` : "链接"}
@@ -440,6 +483,10 @@ export default function Library({ user }) {
                 <input type="checkbox" checked={!!editing.is_public} onChange={(e) => setEditing({ ...editing, is_public: e.target.checked })} />
                 公开（访客可见）
               </label>
+              <label className="he-check">
+                <input type="checkbox" checked={!!editing.ai_excluded} onChange={(e) => setEditing({ ...editing, ai_excluded: e.target.checked })} />
+                禁止 AI 处理（仅存储，不索引、不发送外部模型）
+              </label>
             </div>
             <div className="modal-foot">
               <button type="button" className="btn" onClick={() => setEditing(null)}>取消</button>
@@ -473,6 +520,31 @@ export default function Library({ user }) {
         </div>
       )}
 
+      {/* 粘贴文字 */}
+      {textForm && (
+        <div className="modal-backdrop" onClick={() => setTextForm(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>粘贴文字</h3>
+              <button type="button" className="icon-btn" onClick={() => setTextForm(null)} aria-label="关闭">
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <label className="he-field"><span>标题</span><input value={textForm.title} onChange={(e) => setTextForm({ ...textForm, title: e.target.value })} placeholder="例如：Arduino 资料摘录" /></label>
+              <label className="he-field"><span>内容</span><textarea rows={10} value={textForm.content} onChange={(e) => setTextForm({ ...textForm, content: e.target.value })} placeholder="把网页、笔记或任意文本粘贴到这里……" /></label>
+              <label className="he-field"><span>标签（逗号分隔）</span><input value={textForm.tags} onChange={(e) => setTextForm({ ...textForm, tags: e.target.value })} /></label>
+              <label className="he-check"><input type="checkbox" checked={textForm.is_public} onChange={(e) => setTextForm({ ...textForm, is_public: e.target.checked })} />公开（访客可见）</label>
+              <p className="muted" style={{ marginTop: 8 }}>保存为 .txt 资料，和上传文件一样可被自动整理与知识库检索。</p>
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn" onClick={() => setTextForm(null)}>取消</button>
+              <button type="button" className="btn btn-primary" onClick={createText} disabled={!textForm.content.trim()}>保存</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 新建文件夹 */}
       {folderForm && (
         <div className="modal-backdrop" onClick={() => setFolderForm(null)}>
@@ -484,7 +556,11 @@ export default function Library({ user }) {
               </button>
             </div>
             <div className="modal-body">
-              <label className="he-field"><span>文件夹名称</span><input value={folderForm.name} onChange={(e) => setFolderForm({ name: e.target.value })} autoFocus /></label>
+              <label className="he-field"><span>文件夹名称</span><input value={folderForm.name} onChange={(e) => setFolderForm({ ...folderForm, name: e.target.value })} autoFocus /></label>
+              <label className="he-check">
+                <input type="checkbox" checked={!!folderForm.ai_disabled} onChange={(e) => setFolderForm({ ...folderForm, ai_disabled: e.target.checked })} />
+                禁止 AI 处理此文件夹（私人敏感资料仅存储）
+              </label>
             </div>
             <div className="modal-foot">
               <button type="button" className="btn" onClick={() => setFolderForm(null)}>取消</button>

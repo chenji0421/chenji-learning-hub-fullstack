@@ -329,6 +329,8 @@ class LibraryFolder(Base):
     name = Column(String(200), nullable=False)
     parent_id = Column(Integer, nullable=True, index=True)
     sort_order = Column(Integer, default=0)
+    # v1.8.0：该文件夹禁止 AI 自动整理（私人敏感资料仅存储，不发送外部模型）
+    ai_disabled = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -359,6 +361,8 @@ class LibraryFile(Base):
     link_url = Column(String(1000), default="")
     is_favorite = Column(Boolean, default=False)
     is_public = Column(Boolean, default=False)
+    # v1.8.0：单个文件禁止 AI 处理（仅存储、不索引、不发送外部模型）
+    ai_excluded = Column(Boolean, default=False, nullable=False)
     is_deleted = Column(Boolean, default=False, index=True)
     deleted_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)

@@ -45,7 +45,7 @@ from app.schemas import (
     AiStatusRead,
     KnowledgeNoteRead,
 )
-from app.services import ai_client
+from app.services import ai_client, budget
 
 router = APIRouter(prefix="/api/admin/ai", tags=["ai"])
 
@@ -77,28 +77,8 @@ def _usage_today(db: Session, user_id: int) -> tuple[int, float]:
     return int(tokens or 0), float(cost or 0.0)
 
 
-# 正在生成的请求预留的 (token, 费用)，防止并发请求同时通过预算检查后叠加超额
-_inflight: dict[int, tuple[int, float]] = {}
-
-
-def _inflight_totals(user_id: int) -> tuple[int, float]:
-    return _inflight.get(user_id, (0, 0))
-
-
-def _reserve_budget(user_id: int, prompt_tokens: int, max_output: int) -> None:
-    tokens, cost = _inflight_totals(user_id)
-    reserve_cost = ai_client.estimate_cost_usd(prompt_tokens, max_output)
-    _inflight[user_id] = (tokens + prompt_tokens + max_output, cost + reserve_cost)
-
-
-def _release_budget(user_id: int, prompt_tokens: int, max_output: int) -> None:
-    tokens, cost = _inflight_totals(user_id)
-    reserve_cost = ai_client.estimate_cost_usd(prompt_tokens, max_output)
-    remaining = (max(0, tokens - prompt_tokens - max_output), max(0.0, cost - reserve_cost))
-    if remaining == (0, 0.0):
-        _inflight.pop(user_id, None)
-    else:
-        _inflight[user_id] = remaining
+# 预算 / 并发由 services.budget 的 SQLite 预留表跨进程共享（API 与 Worker 共用）。
+# 这里只保留单进程每分钟频率限制（防误触，不承担预算职责）。
 
 
 def _check_rate(user_id: int) -> None:
@@ -226,15 +206,16 @@ async def chat(
         raise HTTPException(status_code=400, detail="消息不能为空")
 
     used_tokens, used_cost = _usage_today(db, admin.id)
-    inflight_tokens, inflight_cost = _inflight_totals(admin.id)
+    snap = budget.snapshot(db)
+    # 全站（含 Worker）已用 + 有效预留触顶 → 直接拒绝
     if (
         settings.ai_daily_token_limit
-        and used_tokens + inflight_tokens >= settings.ai_daily_token_limit
+        and snap["used_tokens"] + snap["reserved_tokens"] >= settings.ai_daily_token_limit
     ):
         raise HTTPException(status_code=429, detail="已达到今日 AI 用量上限")
     if (
         settings.ai_daily_budget_usd
-        and used_cost + inflight_cost >= settings.ai_daily_budget_usd
+        and snap["used_cost"] + snap["reserved_cost"] >= settings.ai_daily_budget_usd
     ):
         raise HTTPException(status_code=429, detail="已达到今日 AI 预算上限")
     _check_rate(admin.id)
@@ -296,21 +277,20 @@ async def chat(
     )
     started_at = datetime.now(timezone.utc)
 
-    # 预算预检：把本次请求的预留也算进去，避免并发请求叠加绕过每日预算
-    if (
-        settings.ai_daily_token_limit
-        and used_tokens + inflight_tokens + prompt_estimate + max_output
-        > settings.ai_daily_token_limit
-    ):
-        raise HTTPException(status_code=429, detail="本次请求会超出今日 AI 用量上限")
-    if (
-        settings.ai_daily_budget_usd
-        and used_cost + inflight_cost
-        + ai_client.estimate_cost_usd(prompt_estimate, max_output)
-        > settings.ai_daily_budget_usd
-    ):
-        raise HTTPException(status_code=429, detail="本次请求会超出今日 AI 预算上限")
-    _reserve_budget(admin.id, prompt_estimate, max_output)
+    # 调用前原子预留：同一事务内比较「全站已用 + 有效预留 + 本次」，
+    # 跨进程串行化，避免前台问答与后台 Worker 同时通过检查后叠加超额。
+    reservation, reason = budget.reserve(
+        db,
+        owner=f"chat:{admin.id}",
+        tokens=prompt_estimate + max_output,
+        cost=ai_client.estimate_cost_usd(
+            prompt_estimate, max_output, 0, settings.deepseek_model, started_at
+        ),
+        user_id=admin.id,
+        max_active=max(1, settings.ai_max_concurrency),
+    )
+    if not reservation:
+        raise HTTPException(status_code=429, detail=reason or "本次请求会超出今日 AI 预算")
 
     async def persist(text: str, usage: dict | None) -> int | None:
         """保存助手消息与用量（流式中断也保存已生成的部分）。
@@ -403,7 +383,12 @@ async def chat(
             yield _sse({"type": "error", "message": "AI 生成失败，请稍后再试"})
             return
         finally:
-            _release_budget(user_id, prompt_estimate, max_output)
+            # 用独立会话释放预留：请求会话在流结束阶段可能已被关闭。
+            rel = SessionLocal()
+            try:
+                budget.release(rel, reservation)
+            finally:
+                rel.close()
 
         message_id = await persist("".join(parts), usage)
         yield _sse(

@@ -92,6 +92,68 @@ class BackupSystemTests(unittest.TestCase):
             bs.cmd_backup(backup_args(target, empty, None))
         self.assertEqual(manifests(target), [])
 
+    def test_verify_wal_backup_uses_readonly_immutable_open(self):
+        """v1.8.0 起生产库为 WAL；备份校验必须以只读 + immutable 打开。"""
+        db, uploads = self._make_fixture()
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.commit()
+        finally:
+            conn.close()
+        target = self.root / "backups" / "daily"
+        self.assertEqual(bs.cmd_backup(backup_args(target, db, uploads)), 0)
+
+        db_files = list(target.glob("chenji_hub_*.db"))
+        self.assertEqual(len(db_files), 1)
+        check = sqlite3.connect(db_files[0])
+        try:
+            self.assertEqual(
+                check.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal"
+            )
+        finally:
+            check.close()
+
+        class VerifyArgs:
+            pass
+
+        args = VerifyArgs()
+        args.target = str(target)
+        args.latest = True
+        args.name = None
+        self.assertEqual(bs.cmd_verify(args), 0)
+
+    @unittest.skipUnless(os.name == "posix", "只读目录权限语义仅 POSIX")
+    def test_verify_wal_backup_in_readonly_mount(self):
+        """verify-latest 在 :ro 挂载下读取 WAL 备份，不能报 unable to open database。"""
+        db, uploads = self._make_fixture()
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.commit()
+        finally:
+            conn.close()
+        target = self.root / "backups" / "daily"
+        self.assertEqual(bs.cmd_backup(backup_args(target, db, uploads)), 0)
+
+        modes = {p: stat.S_IMODE(p.stat().st_mode) for p in target.iterdir()}
+        for p in target.iterdir():
+            os.chmod(p, 0o400)
+        os.chmod(target, 0o500)
+        try:
+            class VerifyArgs:
+                pass
+
+            args = VerifyArgs()
+            args.target = str(target)
+            args.latest = True
+            args.name = None
+            self.assertEqual(bs.cmd_verify(args), 0)
+        finally:
+            os.chmod(target, 0o700)
+            for p, mode in modes.items():
+                os.chmod(p, mode)
+
     def test_missing_required_tables_fails_closed(self):
         db = make_db(self.root / "data" / "chenji_hub.db", with_required_tables=False)
         target = self.root / "backups"

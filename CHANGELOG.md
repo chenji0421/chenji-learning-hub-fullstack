@@ -13,6 +13,8 @@
 - 知识 Agent 上传区支持 **Ctrl+V 粘贴剪贴板截图**（PNG / JPEG / WebP），自动走解析 / OCR / 分类 / 索引 / 整理流程
 - 上传失败时显示可操作的中文提示：`413` 明确说明文件过大与上限，`502/503/504` 等给出重试建议；不再把 nginx 的 HTML 错误页吞成“请求失败（413）”
 - 新增 `scripts/ensure-host-nginx-upload.sh` 与手动工作流 `Ops · Host Nginx Upload Limit`：只读优先、逐文件备份、`nginx -t` 失败自动回滚、reload 后用 2MB 匿名上传探测
+- 修复 v1.8.0 生产库切换到 WAL 后，备份校验在只读挂载下报 `unable to open database file`（改为 `mode=ro&immutable=1` 只读打开，兼容 WAL / delete 模式）
+- 修复「cron 等价主动备份」在部分环境下误报 `未知模式：scheduled`（改为 shell `case` 校验，不依赖外部 `grep`）
 
 ### 验证
 - 真实浏览器（Edge / Chromium）：1.3MB PDF、PNG、WebP 上传成功；剪贴板截图粘贴成功；413 拦截显示中文提示

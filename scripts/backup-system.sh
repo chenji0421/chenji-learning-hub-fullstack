@@ -236,10 +236,15 @@ if [ -z "$MODE" ]; then
   usage >&2
   exit 2
 fi
-if ! printf '%s\n' $MODES | grep -qx "$MODE"; then
-  echo "未知模式：$MODE" >&2
-  exit 2
-fi
+# MODE 只能由上面对应的 case 分支设置；这里用 shell case 再确认一次，
+# 不依赖外部 grep（cron 最小环境 / 管道异常时不至于误判成“未知模式”）。
+case "$MODE" in
+  scheduled|pre-deploy|manual) ;;
+  *)
+    echo "未知模式：$MODE" >&2
+    exit 2
+    ;;
+esac
 
 case "$MODE" in
   scheduled) SUBDIR="daily";      KIND="daily" ;;

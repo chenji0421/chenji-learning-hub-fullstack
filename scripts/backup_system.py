@@ -324,6 +324,18 @@ def _uploads_listing(uploads: Path) -> dict[str, tuple[int, int]]:
     return listing
 
 
+def _connect_backup_readonly(db_file: Path) -> sqlite3.Connection:
+    """以只读、不可变方式打开已完成的备份数据库。
+
+    verify-latest 把备份目录以 :ro 挂载进一次性容器。SQLite 默认以读写方式
+    打开；WAL 模式的数据库还要求同目录可写以创建 -shm，只读挂载下会报
+    "unable to open database file"。备份文件在校验期间不会被修改，
+    因此使用 mode=ro&immutable=1（同时兼容 WAL 与旧版 delete 日志模式）。
+    """
+    uri = db_file.resolve().as_uri() + "?mode=ro&immutable=1"
+    return sqlite3.connect(uri, uri=True)
+
+
 def _db_schema_version(db_file: Path) -> str:
     """按实际表结构判断库版本：出现任意 v1.7.0 新表即视为 v1.7.0 库。
 
@@ -603,7 +615,7 @@ class BackupSet:
                 problems.append(f"SHA256 不符：{name}")
             if name.endswith(".db"):
                 try:
-                    conn = sqlite3.connect(str(path))
+                    conn = _connect_backup_readonly(path)
                     try:
                         result = conn.execute("PRAGMA integrity_check").fetchone()[0]
                     finally:

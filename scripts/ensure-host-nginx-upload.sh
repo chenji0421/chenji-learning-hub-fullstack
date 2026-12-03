@@ -44,6 +44,8 @@ while IFS= read -r raw; do
   [ -n "$raw" ] || continue
   real="$(readlink -f "$raw" 2>/dev/null || printf '%s' "$raw")"
   [ -n "$real" ] || continue
+  # 跳过本工具自己的备份 / 包管理器备份，避免把补丁写进历史副本。
+  case "$real" in *.bak-*|*.bak|*.dpkg-*|*~|*.disabled) continue ;; esac
   if [ -n "${SEEN[$real]:-}" ]; then
     continue
   fi
@@ -59,6 +61,7 @@ if [ "${#FILES[@]}" -eq 0 ]; then
     [ -n "$raw" ] || continue
     real="$(readlink -f "$raw" 2>/dev/null || printf '%s' "$raw")"
     [ -n "$real" ] || continue
+    case "$real" in *.bak-*|*.bak|*.dpkg-*|*~|*.disabled) continue ;; esac
     if [ -n "${SEEN[$real]:-}" ]; then
       continue
     fi
@@ -111,39 +114,72 @@ def size_bytes(num: str, unit: str) -> int:
     return int(num) * scale
 
 
+def server_block_spans(lines):
+    """返回 [(start, end)]：每一对匹配的 server { ... } 行号。
+
+    nginx 配置里花括号通常独占一行；这里用简单深度计数，
+    对本项目的 vhost 足够，且不会改动其他站点文件。
+    """
+    spans = []
+    i = 0
+    while i < len(lines):
+        if re.match(r"^\s*server\s*\{", lines[i]):
+            depth = 0
+            j = i
+            while j < len(lines):
+                depth += lines[j].count("{") - lines[j].count("}")
+                if depth <= 0 and j >= i:
+                    break
+                j += 1
+            spans.append((i, min(j, len(lines) - 1)))
+            i = j + 1
+        else:
+            i += 1
+    return spans
+
+
 for fp in files:
     path = Path(fp)
     text = path.read_text(encoding="utf-8", errors="replace")
-    existing = re.findall(r"client_max_body_size\s+([0-9]+)\s*([kKmMgG]?)\s*;", text)
+    lines = text.splitlines(keepends=True)
+    spans = server_block_spans(lines)
+    touched = 0
 
-    if existing and all(size_bytes(n, u) >= 64 * 1024 * 1024 for n, u in existing):
-        print(f"OK    {fp}: 已是 {existing[0][0]}{existing[0][1] or ''}，无需修改")
-        continue
-
-    if existing:
-        new_text = re.sub(
-            r"client_max_body_size\s+[0-9]+\s*[kKmMgG]?\s*;",
-            f"client_max_body_size {limit};",
-            text,
-        )
-        print(f"BUMP  {fp}: {existing} -> {limit}")
-    else:
-        out = []
-        inserted = 0
-        name_re = re.compile(r"\bserver_name\b[^;]*" + re.escape(domain))
-        for line in text.splitlines(keepends=True):
-            out.append(line)
-            if name_re.search(line):
-                indent = re.match(r"\s*", line).group(0)
-                out.append(f"{indent}# chenji-upload-limit: PDF / 图片上传\n")
-                out.append(f"{indent}client_max_body_size {limit};\n")
-                inserted += 1
-        if inserted == 0:
-            print(f"SKIP  {fp}: 未找到 server_name {domain}", file=sys.stderr)
+    # 从后往前处理，插入行不会影响前面 block 的坐标。
+    for start, end in sorted(spans, reverse=True):
+        block = "".join(lines[start:end + 1])
+        if not re.search(r"listen\s+[^;]*443|server_name[^;]*" + re.escape(domain) + r"|proxy_pass", block):
             continue
-        new_text = "".join(out)
-        print(f"PATCH {fp}: 在 {inserted} 个 server 块插入 {limit}")
+        if "client_max_body_size" in block:
 
+            def bump(match):
+                n, u = int(match.group(1)), match.group(2)
+                if size_bytes(n, u) >= 64 * 1024 * 1024:
+                    return match.group(0)
+                return f"client_max_body_size {limit};"
+
+            new_block = re.sub(
+                r"client_max_body_size\s+([0-9]+)\s*([kKmMgG]?)\s*;", bump, block
+            )
+            if new_block != block:
+                lines[start:end + 1] = new_block.splitlines(keepends=True)
+                print(f"BUMP  {fp}: server 块 {start + 1} 行提升为 {limit}")
+                touched += 1
+            else:
+                print(f"OK    {fp}: server 块 {start + 1} 行已满足大小要求")
+        else:
+            indent = re.match(r"^\s*", lines[start]).group(0) + "    "
+            lines[start + 1:start + 1] = [
+                f"{indent}# chenji-upload-limit: PDF / 图片上传\n",
+                f"{indent}client_max_body_size {limit};\n",
+            ]
+            print(f"PATCH {fp}: server 块 {start + 1} 行插入 {limit}")
+            touched += 1
+
+    if touched == 0:
+        print(f"SKIP  {fp}: 没有需要修改的本站 server 块")
+        continue
+    new_text = "".join(lines)
     backup = path.with_name(path.name + f".bak-{stamp}")
     shutil.copy2(path, backup)
     path.write_text(new_text, encoding="utf-8")

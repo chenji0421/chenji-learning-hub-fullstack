@@ -95,6 +95,7 @@ set_if_legacy AI_EMBEDDING_PROVIDER fastembed none ""
 set_if_blank AI_EMBEDDING_MODEL BAAI/bge-small-zh-v1.5
 set_if_blank AI_EMBEDDING_EXPECTED_DIM 512
 set_if_blank AI_EMBEDDING_THREADS 1
+set_if_legacy AI_EMBEDDING_BATCH_SIZE 4 16
 set_if_legacy AI_EMBEDDING_ESTIMATED_MB 160 260
 set_if_legacy AI_EMBEDDING_SAFETY_MB 80 120
 set_if_blank AI_EMBEDDING_CACHE_DIR /app/data/models

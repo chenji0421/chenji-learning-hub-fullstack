@@ -64,6 +64,23 @@ services:
       # 个人资料库容量保护
       LIBRARY_MAX_FILE_MB: ${LIBRARY_MAX_FILE_MB:-50}
       LIBRARY_TOTAL_LIMIT_GB: ${LIBRARY_TOTAL_LIMIT_GB:-5}
+      # v1.8.0 自主知识库 Agent（自动整理 / 检索 / 工具调用）
+      AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-none}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      AGENT_MAX_TOOL_CALLS: ${AGENT_MAX_TOOL_CALLS:-8}
+      AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-180}
+      AGENT_QUERY_EXPANSION: ${AGENT_QUERY_EXPANSION:-true}
+      AI_MAX_TOOL_RESULT_CHARS: ${AI_MAX_TOOL_RESULT_CHARS:-8000}
+      INGEST_MAX_ATTEMPTS: ${INGEST_MAX_ATTEMPTS:-5}
+      INGEST_WORKER_POLL_SECONDS: ${INGEST_WORKER_POLL_SECONDS:-5}
+      INGEST_RETRY_BASE_SECONDS: ${INGEST_RETRY_BASE_SECONDS:-60}
+      INGEST_MAX_PAGES: ${INGEST_MAX_PAGES:-500}
+      INGEST_MAX_CHARS: ${INGEST_MAX_CHARS:-2000000}
+      INGEST_MAX_FILE_MB: ${INGEST_MAX_FILE_MB:-50}
+      INGEST_MAX_INPUT_CHARS: ${INGEST_MAX_INPUT_CHARS:-30000}
+      INGEST_AI_MAX_TOKENS: ${INGEST_AI_MAX_TOKENS:-4000}
+      INGEST_DOC_TOKEN_BUDGET: ${INGEST_DOC_TOKEN_BUDGET:-20000}
+      INGEST_OCR_ENABLED: ${INGEST_OCR_ENABLED:-false}
     volumes:
       - chenji_data:/app/data
     healthcheck:
@@ -77,6 +94,51 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  # v1.8.0 后台资料整理 Worker：独立进程，浏览器关闭 / 容器重启后继续处理。
+  # 与 backend 共用同一镜像与数据卷；SQLite 开启 WAL，读写可并发。
+  worker:
+    build:
+      context: .
+      dockerfile: deploy/backend.Dockerfile
+    container_name: chenji_hub_worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    environment:
+      AUTH_SECRET: ${AUTH_SECRET}
+      FRONTEND_URL: ${FRONTEND_URL}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/chenji_hub.db}
+      DATA_DIR: ${DATA_DIR:-/app/data}
+      AI_ENABLED: ${AI_ENABLED:-false}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-120}
+      AI_MAX_INPUT_TOKENS: ${AI_MAX_INPUT_TOKENS:-12000}
+      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-2000}
+      AI_DEFAULT_THINKING: ${AI_DEFAULT_THINKING:-false}
+      AI_REASONING_EFFORT: ${AI_REASONING_EFFORT:-high}
+      AI_DAILY_TOKEN_LIMIT: ${AI_DAILY_TOKEN_LIMIT:-200000}
+      AI_DAILY_BUDGET_USD: ${AI_DAILY_BUDGET_USD:-1}
+      AI_PEAK_HOLIDAYS: ${AI_PEAK_HOLIDAYS:-}
+      AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-none}
+      AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      AGENT_QUERY_EXPANSION: ${AGENT_QUERY_EXPANSION:-true}
+      INGEST_MAX_ATTEMPTS: ${INGEST_MAX_ATTEMPTS:-5}
+      INGEST_WORKER_POLL_SECONDS: ${INGEST_WORKER_POLL_SECONDS:-5}
+      INGEST_RETRY_BASE_SECONDS: ${INGEST_RETRY_BASE_SECONDS:-60}
+      INGEST_MAX_PAGES: ${INGEST_MAX_PAGES:-500}
+      INGEST_MAX_CHARS: ${INGEST_MAX_CHARS:-2000000}
+      INGEST_MAX_FILE_MB: ${INGEST_MAX_FILE_MB:-50}
+      INGEST_MAX_INPUT_CHARS: ${INGEST_MAX_INPUT_CHARS:-30000}
+      INGEST_AI_MAX_TOKENS: ${INGEST_AI_MAX_TOKENS:-4000}
+      INGEST_DOC_TOKEN_BUDGET: ${INGEST_DOC_TOKEN_BUDGET:-20000}
+      INGEST_OCR_ENABLED: ${INGEST_OCR_ENABLED:-false}
+    volumes:
+      - chenji_data:/app/data
+    depends_on:
+      backend:
+        condition: service_healthy
 
   frontend:
     build:

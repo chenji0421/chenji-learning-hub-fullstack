@@ -702,6 +702,8 @@ class LibraryFolderBase(BaseModel):
     name: str
     parent_id: int | None = None
     sort_order: int = 0
+    # v1.8.0：该文件夹禁止 AI 自动整理
+    ai_disabled: bool = False
 
 
 class LibraryFolderCreate(LibraryFolderBase):
@@ -712,6 +714,7 @@ class LibraryFolderUpdate(BaseModel):
     name: str | None = None
     parent_id: int | None = None
     sort_order: int | None = None
+    ai_disabled: bool | None = None
 
 
 class LibraryFolderRead(LibraryFolderBase):
@@ -744,6 +747,7 @@ class LibraryFileRead(BaseModel):
     is_favorite: bool = False
     is_public: bool = False
     is_deleted: bool = False
+    ai_excluded: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -759,6 +763,7 @@ class LibraryFileUpdate(BaseModel):
     note: str | None = None
     is_favorite: bool | None = None
     is_public: bool | None = None
+    ai_excluded: bool | None = None
 
 
 class LibraryLinkCreate(BaseModel):
@@ -769,6 +774,16 @@ class LibraryLinkCreate(BaseModel):
     folder_id: int | None = None
     tags: list[str] = []
     note: str = ""
+    is_public: bool = False
+
+
+class LibraryTextCreate(BaseModel):
+    """直接粘贴文字到资料库（保存为 .txt，复用解析 / 索引 / 自动整理管线）。"""
+
+    title: str = "粘贴文本"
+    content: str
+    folder_id: int | None = None
+    tags: list[str] = []
     is_public: bool = False
 
 
@@ -921,6 +936,32 @@ class AiStatusRead(BaseModel):
     used_today_tokens: int = 0
     used_today_cost: float = 0.0
     used_today_cost_estimated: bool = True
+
+
+# ==================== v1.8.0 自主知识库 Agent ====================
+class AgentAskRequest(BaseModel):
+    """全库知识问答：不再要求手动选择文件。"""
+
+    question: str
+    conversation_id: int | None = None
+    thinking: bool | None = None
+
+
+class IngestSettingsUpdate(BaseModel):
+    auto_ingest_enabled: bool
+
+
+class EnqueueAllRequest(BaseModel):
+    """批量整理现有资料：必须先确认，接口会返回预计处理范围。"""
+
+    confirm: bool = False
+    include_legacy_notes: bool = False
+
+
+class CategoryUpdate(BaseModel):
+    name: str | None = None
+    locked: bool | None = None
+    description: str | None = None
 
 
 class LogoutResponse(BaseModel):

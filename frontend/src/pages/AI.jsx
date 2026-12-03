@@ -1,74 +1,118 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, streamAiChat } from "../api.js";
+import { api } from "../api.js";
 import { Icon } from "../icons.jsx";
 import renderMarkdown from "../markdown.jsx";
 
-const MODES = [
-  { key: "chat", label: "自由问答" },
-  { key: "summarize", label: "资料摘要" },
-  { key: "keypoints", label: "核心知识点" },
-  { key: "outline", label: "复习提纲" },
-  { key: "questions", label: "生成练习题" },
-  { key: "tags", label: "推荐标签" },
-];
-const AI_EXT = new Set(["pdf", "md", "markdown", "txt"]);
+// v1.8.0 知识 Agent：上传即自动整理，全库检索问答（不再要求手动选文件）。
+const JOB_LABEL = {
+  queued: "排队中",
+  processing: "处理中",
+  completed: "已完成",
+  partial: "部分完成",
+  failed: "失败",
+  paused: "已暂停",
+  cancelled: "已取消",
+};
+const STAGE_LABEL = {
+  parse: "解析",
+  index: "建索引",
+  classify: "分类",
+  summarize: "摘要",
+  relate: "关联",
+  done: "完成",
+};
+const PARSE_LABEL = {
+  ok: "已索引",
+  partial: "部分解析",
+  unsupported: "未全文索引",
+  failed: "解析失败",
+};
+const ACCEPT = ".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.md,.markdown,.txt,.png,.jpg,.jpeg,.gif,.webp,.bmp,.epub,.zip,.rar,.7z,.tar,.gz,.tgz";
 
 export default function AI({ user }) {
   const isAdmin = !!(user && user.is_admin);
   const [status, setStatus] = useState(null);
+  const [settings, setSettings] = useState(null);
   const [conversations, setConversations] = useState([]);
   const [convId, setConvId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
-  const [mode, setMode] = useState("chat");
-  const [libraryFiles, setLibraryFiles] = useState([]);
-  const [selectedFiles, setSelectedFiles] = useState([]);
-  const [showFiles, setShowFiles] = useState(false);
   const [thinking, setThinking] = useState(false);
-  const [streaming, setStreaming] = useState({ active: false, text: "", reasoning: "" });
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [jobs, setJobs] = useState([]);
+  const [documents, setDocuments] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [lastMeta, setLastMeta] = useState(null);
+  const [citationView, setCitationView] = useState(null);
+  const [uploading, setUploading] = useState(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState([]);
   const abortRef = useRef(null);
   const scrollRef = useRef(null);
+  const fileInputRef = useRef(null);
   const thinkingInit = useRef(false);
+  const pollRef = useRef(null);
 
   const loadStatus = useCallback(() => {
-    api.aiStatus().then(setStatus).catch(() => setStatus(null));
+    api.agentStatus().then((s) => {
+      setStatus(s);
+      if (!thinkingInit.current) {
+        setThinking(!!s.default_thinking);
+        thinkingInit.current = true;
+      }
+    }).catch(() => setStatus(null));
+  }, []);
+  const loadSettings = useCallback(() => {
+    api.agentSettings().then(setSettings).catch(() => {});
   }, []);
   const loadConversations = useCallback(() => {
     api.listAiConversations().then((c) => setConversations(Array.isArray(c) ? c : [])).catch(() => {});
   }, []);
+  const loadQueue = useCallback(() => {
+    api.agentJobs(null, 20).then((j) => setJobs(Array.isArray(j) ? j : [])).catch(() => {});
+    api.agentDocuments(null, 8).then((d) => setDocuments(Array.isArray(d) ? d : [])).catch(() => {});
+    api.agentCategories().then((c) => setCategories(Array.isArray(c) ? c : [])).catch(() => {});
+  }, []);
+  const refreshAll = useCallback(() => {
+    loadStatus();
+    loadQueue();
+  }, [loadStatus, loadQueue]);
 
   useEffect(() => {
     if (!isAdmin) return;
-    loadStatus();
+    refreshAll();
+    loadSettings();
     loadConversations();
-    api
-      .listLibraryFiles({})
-      .then((f) => setLibraryFiles((Array.isArray(f) ? f : []).filter((x) => x.kind === "file")))
-      .catch(() => {});
-  }, [isAdmin, loadStatus, loadConversations]);
+    pollRef.current = setInterval(() => {
+      loadStatus();
+      loadQueue();
+    }, 6000);
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current);
+    };
+  }, [isAdmin, refreshAll, loadSettings, loadConversations, loadQueue]);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, streaming.text]);
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [messages, busy]);
 
-  // 只在首次拿到状态时按后端默认值初始化「深度思考」开关，之后尊重用户选择
-  useEffect(() => {
-    if (status && !thinkingInit.current) {
-      setThinking(!!status.default_thinking);
-      thinkingInit.current = true;
-    }
-  }, [status]);
-
+  // 打开历史对话：从最近的 AgentRun 恢复来源引用与工具记录
   const openConversation = async (id) => {
     setConvId(id);
     setError("");
+    setNotice("");
+    setLastMeta(null);
     try {
       const m = await api.listAiMessages(id);
       setMessages(Array.isArray(m) ? m : []);
+      const runs = await api.agentRuns(50).catch(() => []);
+      const run = (runs || []).find((r) => r.conversation_id === id && r.citations);
+      if (run) {
+        const tools = await api.agentRunTools(run.id).catch(() => []);
+        setLastMeta({ citations: run.citations || [], toolCalls: tools || [], usage: null });
+      }
     } catch (e) {
       setError(e.message);
     }
@@ -77,9 +121,11 @@ export default function AI({ user }) {
   const newConversation = () => {
     setConvId(null);
     setMessages([]);
-    setSelectedFiles([]);
     setInput("");
     setError("");
+    setNotice("");
+    setLastMeta(null);
+    setCitationView(null);
   };
 
   const rename = async (c) => {
@@ -103,104 +149,214 @@ export default function AI({ user }) {
     }
   };
 
-  const toggleFile = (id) => {
-    setSelectedFiles((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+  const ask = async () => {
+    if (!input.trim() || busy) return;
+    if (!status?.ai_configured) {
+      setError("AI 未配置，请先在服务器设置 DEEPSEEK_API_KEY 并开启 AI_ENABLED。");
+      return;
+    }
+    const text = input.trim();
+    setInput("");
+    setError("");
+    setNotice("");
+    setLastMeta(null);
+    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: "user", content: text }]);
+    setBusy(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const res = await api.agentAsk(
+        { question: text, conversation_id: convId, thinking },
+        controller.signal
+      );
+      setConvId(res.conversation_id);
+      setMessages((m) => [
+        ...m,
+        { id: res.message_id, role: "assistant", content: res.answer },
+      ]);
+      setLastMeta({
+        citations: res.citations || [],
+        toolCalls: res.tool_calls || [],
+        usage: res.usage,
+        steps: res.steps,
+        stopReason: res.stop_reason,
+      });
+      loadConversations();
+      loadStatus();
+    } catch (e) {
+      if (e.name !== "AbortError") setError(e.message || "提问失败");
+      else setNotice("已取消本次提问。");
+    } finally {
+      setBusy(false);
+      abortRef.current = null;
+    }
   };
 
   const stop = () => {
     if (abortRef.current) abortRef.current.abort();
   };
 
-  const send = async () => {
-    if (!input.trim() || streaming.active) return;
-    if (!status?.configured) {
-      setError("AI 未配置，请先设置 DEEPSEEK_API_KEY 并开启 AI_ENABLED。");
-      return;
-    }
-    setNotice("");
+  const uploadFiles = async (fileList) => {
+    const list = Array.from(fileList || []);
+    if (!list.length) return;
     setError("");
+    setNotice("");
+    const started = [];
+    setUploading({ done: 0, total: list.length, current: "" });
+    for (const f of list) {
+      setUploading((s) => (s ? { ...s, current: f.name } : s));
+      try {
+        const rec = await api.uploadLibraryFile({}, f);
+        started.push({ id: rec.id, name: rec.original_name });
+      } catch (e) {
+        setError(`${f.name}：${e.message}`);
+      }
+      setUploading((s) => (s ? { ...s, done: s.done + 1 } : s));
+    }
+    setUploading(null);
+    loadQueue();
+    loadStatus();
+    if (started.length && !settings?.auto_ingest_enabled) {
+      setPendingUploads((p) => [...p, ...started]);
+      setNotice(
+        `已上传 ${started.length} 份资料。自动整理未开启，可点击下方按钮立即整理。`
+      );
+    } else if (started.length) {
+      setNotice(`已上传 ${started.length} 份资料，已自动加入整理队列。`);
+    }
+  };
+
+  const ingestPending = async () => {
+    setError("");
+    try {
+      for (const f of pendingUploads) await api.agentIngestFile(f.id);
+      setNotice(`已把 ${pendingUploads.length} 份资料加入整理队列。`);
+      setPendingUploads([]);
+      refreshAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const toggleAuto = async () => {
+    const next = !settings?.auto_ingest_enabled;
     if (
-      selectedFiles.length > 0 &&
+      next &&
       !window.confirm(
-        `将把选中的 ${selectedFiles.length} 个资料文件的内容发送给 DeepSeek 外部服务用于分析。\n文件内容会被视为不可信数据，AI 只做只读分析。确认继续？`
+        "开启自动整理后，符合授权范围的资料文字会自动发送到 DeepSeek API 进行整理并产生少量费用。\n" +
+          "私人敏感文件可在「资料库」中对单个文件或文件夹禁止 AI 处理。\n\n确认开启？"
       )
     ) {
       return;
     }
-    const text = input.trim();
-    setInput("");
-    let cid = convId;
     try {
-      if (!cid) {
-        const conv = await api.createAiConversation(text.slice(0, 40));
-        cid = conv.id;
-        setConvId(cid);
-        loadConversations();
-      }
+      const s = await api.agentUpdateSettings({ auto_ingest_enabled: next });
+      setSettings((prev) => ({ ...prev, ...s }));
+      setNotice(next ? "已开启自动整理。" : "已关闭自动整理。");
+      loadStatus();
     } catch (e) {
       setError(e.message);
-      return;
-    }
-
-    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: "user", content: text }]);
-    setStreaming({ active: true, text: "", reasoning: "" });
-    const controller = new AbortController();
-    abortRef.current = controller;
-    let received = false;
-
-    try {
-      await streamAiChat(
-        { conversation_id: cid, message: text, file_ids: selectedFiles, mode, thinking },
-        {
-          signal: controller.signal,
-          onEvent: (ev) => {
-            if (ev.type === "delta") {
-              received = true;
-              setStreaming((s) => ({ ...s, text: s.text + ev.text }));
-            } else if (ev.type === "reasoning") {
-              setStreaming((s) => ({ ...s, reasoning: s.reasoning + ev.text }));
-            } else if (ev.type === "error") {
-              setError(ev.message || "AI 生成失败");
-            }
-          },
-        }
-      );
-    } catch (e) {
-      if (e.name !== "AbortError") setError(e.message || "AI 生成失败");
-    } finally {
-      setStreaming({ active: false, text: "", reasoning: "" });
-      abortRef.current = null;
-      // 稍等后端把（可能的）部分回答落库，再刷新消息与用量
-      setTimeout(async () => {
-        try {
-          const m = await api.listAiMessages(cid);
-          setMessages(Array.isArray(m) ? m : []);
-        } catch (e) {
-          /* ignore */
-        }
-        loadStatus();
-        loadConversations();
-      }, 350);
     }
   };
 
-  const saveLast = async () => {
-    const assistant = [...messages].reverse().find((m) => m.role === "assistant");
-    if (!assistant) {
-      setError("还没有可保存的 AI 回答。");
+  const previewIngestAll = async () => {
+    setError("");
+    try {
+      const p = await api.agentIngestPreview();
+      const msg =
+        `将处理 ${p.pending_files} 份待整理资料（授权范围共 ${p.eligible_files} 份）。\n` +
+        `已处理跳过 ${p.already_processed} 份；文件级排除 ${p.excluded_by_file} 份；文件夹排除 ${p.excluded_by_folder} 份。\n` +
+        `同时为 ${p.pending_legacy || 0} 份历史文章 / 知识笔记建立索引（已索引 ${p.legacy_indexed || 0} 份）。\n\n` +
+        "处理会把资料文字发送到 DeepSeek API 并产生少量费用。确认开始？";
+      if (!window.confirm(msg)) return;
+      const r = await api.agentIngestAll({ confirm: true, include_legacy_notes: true });
+      setNotice(
+        `已加入队列：资料 ${r.enqueued} 份，历史笔记 ${r.legacy_enqueued || 0} 份（跳过 ${r.skipped} 份）。`
+      );
+      refreshAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const jobAction = async (job, action) => {
+    try {
+      if (action === "retry") await api.agentRetryJob(job.id);
+      if (action === "pause") await api.agentPauseJob(job.id);
+      if (action === "cancel") {
+        if (!window.confirm("取消该整理任务？（已解析的内容保留）")) return;
+        await api.agentCancelJob(job.id);
+      }
+      refreshAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const toggleCategoryLock = async (cat) => {
+    try {
+      await api.agentUpdateCategory(cat.id, { locked: !cat.locked });
+      loadQueue();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const renameCategory = async (cat) => {
+    const name = window.prompt("重命名该分类（只改名称，不改归属）", cat.name || "");
+    if (!name || !name.trim() || name.trim() === cat.name) return;
+    try {
+      await api.agentUpdateCategory(cat.id, { name: name.trim() });
+      loadQueue();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const removeCategory = async (cat) => {
+    if (!window.confirm(`删除分类「${cat.path.join(" / ")}」？其中资料会变为未分类，原始文件与笔记不受影响。`)) {
       return;
     }
-    const title = window.prompt("保存为知识笔记，标题：", assistant.content.slice(0, 20) || "AI 整理笔记");
-    if (title === null) return;
     try {
-      await api.saveAiNote({
-        message_id: assistant.id,
-        title: title || "AI 整理笔记",
-        folder: "AI 整理",
+      await api.agentDeleteCategory(cat.id);
+      loadQueue();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const reprocessDoc = async (doc) => {
+    if (!doc.library_file_id) return;
+    if (
+      !window.confirm(
+        `重新整理「${doc.title || doc.original_name}」？会重新解析并调用 AI，可能产生少量费用；不会覆盖人工笔记。`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.agentReprocessFile(doc.library_file_id);
+      setNotice("已重新加入整理队列。");
+      refreshAll();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const viewCitation = async (c) => {
+    if (!c.document_id) return;
+    try {
+      const data = await api.agentDocumentChunks(c.document_id, 0, 100);
+      const chunk =
+        (data.chunks || []).find((x) => x.chunk_id === c.chunk_id) ||
+        (data.chunks || []).find((x) => c.page == null || x.page === c.page) ||
+        (data.chunks || [])[0];
+      setCitationView({
+        title: data.title || c.title,
+        page: chunk?.page,
+        section: chunk?.section,
+        text: chunk?.text || "（未找到原文片段）",
       });
-      setNotice("已保存为私人知识笔记，可在「知识笔记」中查看。");
     } catch (e) {
       setError(e.message);
     }
@@ -209,26 +365,47 @@ export default function AI({ user }) {
   if (!isAdmin) {
     return (
       <div className="ai-page">
-        <div className="page-head"><h1>AI 学习助手</h1></div>
-        <div className="notice">AI 学习助手仅对管理员开放。请用管理员账号登录后使用。</div>
+        <div className="page-head"><h1>知识 Agent</h1></div>
+        <div className="notice">知识 Agent 仅对管理员开放。请用管理员账号登录后使用。</div>
       </div>
     );
   }
 
-  const selectedFileObjs = libraryFiles.filter((f) => selectedFiles.includes(f.id));
-  const configured = !!status?.configured;
+  const configured = !!status?.ai_configured;
+  const autoOn = !!(settings?.auto_ingest_enabled ?? status?.auto_ingest_enabled);
+  const semantic = status?.semantic;
+  const counts = status?.job_counts || {};
+  const activeJobs = jobs.filter((j) =>
+    ["queued", "processing", "paused", "failed"].includes(j.status)
+  );
+  const lastAssistantIdx = (() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === "assistant") return i;
+    }
+    return -1;
+  })();
 
   return (
     <div className="ai-page">
       <div className="page-head">
         <div>
-          <h1>AI 学习助手</h1>
-          <p className="page-sub">基于 DeepSeek，可读取你主动选择的资料，辅助整理与复习。</p>
+          <h1>知识 Agent</h1>
+          <p className="page-sub">
+            上传资料后自动解析、分类、摘要并建立索引；直接用自然语言向整个知识库提问。
+          </p>
         </div>
         <div className="page-actions">
           {status && (
             <span className={`pill ${configured ? "pill-public" : "pill-private"}`}>
-              {configured ? `已连接 · ${status.model}` : "未配置"}
+              {configured ? `已连接 · ${status.model}` : "AI 未配置"}
+            </span>
+          )}
+          <span className={`pill ${autoOn ? "pill-public" : ""}`}>
+            自动整理 {autoOn ? "已开启" : "未开启"}
+          </span>
+          {semantic && (
+            <span className="pill" title={semantic.reason || ""}>
+              语义向量 {semantic.available ? "可用" : "未启用"}
             </span>
           )}
         </div>
@@ -236,12 +413,221 @@ export default function AI({ user }) {
 
       {!configured && status && (
         <div className="notice">
-          AI 暂未配置。请在服务器环境变量中设置 <code>DEEPSEEK_API_KEY</code> 并令{" "}
-          <code>AI_ENABLED=true</code>（详见 .env.example），其余功能仍可正常使用。
+          AI 暂未配置：请在服务器环境变量设置 <code>DEEPSEEK_API_KEY</code> 并令{" "}
+          <code>AI_ENABLED=true</code>。未配置时上传 / 存储 / 全文检索仍可用，AI 整理会暂停等待。
+        </div>
+      )}
+      {semantic && !semantic.available && (
+        <div className="notice notice-muted">
+          语义检索：{semantic.reason}。当前使用「全文检索 + AI 查询扩展」，不伪造向量索引。
+        </div>
+      )}
+      {status?.stale_index_documents > 0 && (
+        <div className="notice notice-muted">
+          有 {status.stale_index_documents} 份资料的索引版本较旧，可对相应资料点「重新整理」重建索引。
         </div>
       )}
       {error && <div className="notice notice-error">{error}</div>}
       {notice && <div className="notice">{notice}</div>}
+
+      <div className="agent-top">
+        <section className="agent-panel">
+          <div className="agent-panel-head">
+            <h2>上传资料</h2>
+            <label className="agent-toggle" title="开启后新上传资料自动整理">
+              <input type="checkbox" checked={autoOn} onChange={toggleAuto} />
+              自动整理
+            </label>
+          </div>
+          <div
+            className={`agent-drop${dragOver ? " drag-over" : ""}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              uploadFiles(e.dataTransfer.files);
+            }}
+            onClick={() => fileInputRef.current && fileInputRef.current.click()}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") fileInputRef.current?.click();
+            }}
+          >
+            <Icon name="upload" size={22} />
+            <div>
+              <strong>拖拽文件到此处，或点击选择</strong>
+              <span className="muted">
+                PDF / Word / PPT / Excel / Markdown / TXT / 图片 / EPUB / 压缩包
+              </span>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ACCEPT}
+              hidden
+              onChange={(e) => {
+                uploadFiles(e.target.files);
+                e.target.value = "";
+              }}
+            />
+          </div>
+          {uploading && (
+            <div className="agent-uploading">
+              正在上传 {uploading.done}/{uploading.total}：{uploading.current}
+            </div>
+          )}
+          {pendingUploads.length > 0 && (
+            <div className="agent-pending">
+              <span>{pendingUploads.length} 份资料待整理（仅存储，未发送 AI）</span>
+              <button type="button" className="btn btn-sm btn-primary" onClick={ingestPending}>
+                <Icon name="ai" size={14} />立即整理
+              </button>
+            </div>
+          )}
+          <div className="agent-panel-actions">
+            <button type="button" className="btn btn-sm" onClick={previewIngestAll}>
+              <Icon name="refresh" size={14} />整理现有资料
+            </button>
+            <span className="muted">
+              已索引 {status?.document_count ?? 0} 份 · 分块 {status?.chunk_count ?? 0} · 分类{" "}
+              {status?.category_count ?? 0}
+            </span>
+          </div>
+        </section>
+
+        <section className="agent-panel">
+          <div className="agent-panel-head">
+            <h2>处理队列</h2>
+            <span className="muted">
+              排队 {counts.queued || 0} · 处理中 {counts.processing || 0} · 失败{" "}
+              {counts.failed || 0} · 暂停 {counts.paused || 0}
+            </span>
+          </div>
+          {activeJobs.length === 0 ? (
+            <p className="empty-inline">队列空闲。上传资料后会自动整理。</p>
+          ) : (
+            <ul className="agent-jobs">
+              {activeJobs.map((j) => (
+                <li key={j.id} className="agent-job">
+                  <div className="agent-job-main">
+                    <span className="agent-job-name" title={j.file_name}>
+                      {j.file_name || `任务 #${j.id}`}
+                    </span>
+                    <span className={`agent-badge agent-badge-${j.status}`}>
+                      {JOB_LABEL[j.status] || j.status}
+                    </span>
+                    <span className="muted">
+                      {STAGE_LABEL[j.stage] || j.stage}
+                      {j.attempts ? ` · 第 ${j.attempts} 次` : ""}
+                    </span>
+                  </div>
+                  {j.error && <div className="agent-job-error">{j.error}</div>}
+                  <div className="agent-job-actions">
+                    {(j.status === "failed" || j.status === "paused") && (
+                      <button type="button" className="btn btn-sm" onClick={() => jobAction(j, "retry")}>
+                        <Icon name="refresh" size={13} />重试
+                      </button>
+                    )}
+                    {(j.status === "queued" || j.status === "processing") && (
+                      <button type="button" className="btn btn-sm" onClick={() => jobAction(j, "pause")}>
+                        <Icon name="stop" size={13} />暂停
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-sm" onClick={() => jobAction(j, "cancel")}>
+                      <Icon name="close" size={13} />取消
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="agent-panel">
+          <div className="agent-panel-head">
+            <h2>最近整理</h2>
+            {categories.length > 0 && (
+              <details className="agent-categories">
+                <summary>分类（{categories.length}）</summary>
+                <div className="agent-cat-list">
+                  {categories.map((c) => (
+                    <span className={`tag${c.locked ? " tag-locked" : ""}`} key={c.id}>
+                      <button
+                        type="button"
+                        className="linklike"
+                        onClick={() => toggleCategoryLock(c)}
+                        title={c.locked ? "已锁定（点击解锁）" : "点击锁定，阻止自动重分类"}
+                      >
+                        {c.path.join(" / ")} · {c.document_count}
+                        {c.locked ? " 🔒" : ""}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="重命名分类"
+                        onClick={() => renameCategory(c)}
+                      >
+                        <Icon name="edit" size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className="tag-x"
+                        title="删除分类（资料变为未分类）"
+                        onClick={() => removeCategory(c)}
+                      >
+                        <Icon name="close" size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </details>
+            )}
+          </div>
+          {documents.length === 0 ? (
+            <p className="empty-inline">还没有已整理的资料。</p>
+          ) : (
+            <ul className="agent-docs">
+              {documents.map((d) => (
+                <li key={d.id} className="agent-doc">
+                  <div className="agent-doc-title">
+                    {d.ai_note_id ? (
+                      <a href={`#/knowledge/${d.ai_note_id}`}>{d.title || d.original_name}</a>
+                    ) : (
+                      <span>{d.title || d.original_name}</span>
+                    )}
+                    <span className={`agent-badge agent-parse-${d.parse_status}`}>
+                      {PARSE_LABEL[d.parse_status] || d.parse_status}
+                    </span>
+                  </div>
+                  <div className="muted agent-doc-meta">
+                    {d.page_count ? `${d.page_count} 页 · ` : ""}
+                    {d.char_count ? `${d.char_count} 字 · ` : ""}
+                    {d.embedding_status === "ok" ? "语义索引已建" : "全文索引"}
+                    {d.parse_note ? ` · ${d.parse_note}` : ""}
+                  </div>
+                  {d.library_file_id && (
+                    <div className="agent-job-actions">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => reprocessDoc(d)}
+                      >
+                        <Icon name="refresh" size={13} />重新整理
+                      </button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
 
       <div className="ai-layout">
         <aside className="ai-side">
@@ -269,137 +655,156 @@ export default function AI({ user }) {
           </div>
           {status && (
             <div className="ai-usage">
-              <div>今日用量</div>
+              <div>今日用量（含自动整理）</div>
               <div className="ai-usage-num">
-                {status.used_today_tokens.toLocaleString()} / {status.daily_token_limit.toLocaleString()} tokens
+                {(status.usage_today?.tokens || 0).toLocaleString()} /{" "}
+                {(status.limits?.daily_token_limit || 0).toLocaleString()} tokens
               </div>
               <div className="ai-usage-num">
-                估算 ${status.used_today_cost.toFixed(4)} / 预算 ${status.daily_budget_usd}
+                估算 ${Number(status.usage_today?.cost || 0).toFixed(4)} / 预算 $
+                {status.limits?.daily_budget_usd}
               </div>
               <div className="ai-usage-note">
-                按官方 {status.model} 单价估算：缓存命中 ${status.price_cache_hit_per_m}/M、
-                未命中 ${status.price_cache_miss_per_m}/M、输出 ${status.price_output_per_m}/M；
-                高峰时段（UTC 周一至周五 01-04 / 06-10）×2。仅供参考，非真实账单。
+                按官方 {status.model} 单价估算，仅供参考，非真实账单。Agent 单次最多调用{" "}
+                {status.limits?.max_tool_calls} 次工具。
               </div>
-              {status.known_model === false && (
-                <div className="ai-usage-note">当前模型名为自定义值，费用按 deepseek-flash 估算。</div>
-              )}
             </div>
           )}
         </aside>
 
         <section className="ai-main">
           <div className="ai-messages" ref={scrollRef}>
-            {messages.length === 0 && !streaming.active && (
+            {messages.length === 0 && !busy && (
               <div className="ai-welcome">
                 <Icon name="ai" size={36} />
-                <h2>开始一次学习对话</h2>
-                <p>可以直接提问，也可以在下方选择资料库文件作为上下文，让 AI 帮你摘要、整理知识点或出题。</p>
+                <h2>向你的整个知识库提问</h2>
+                <p>
+                  不需要选择文件。Agent 会在已授权的知识库中自主检索、读取原文并给出带来源的回答；
+                  找不到证据时会明确说明。
+                </p>
               </div>
             )}
-            {messages.map((m) => (
+            {messages.map((m, idx) => (
               <div className={`ai-msg ai-msg-${m.role}`} key={m.id}>
-                <div className="ai-msg-role">{m.role === "user" ? "我" : "AI"}</div>
+                <div className="ai-msg-role">{m.role === "user" ? "我" : "Agent"}</div>
                 <div className="ai-msg-body">
                   {m.role === "assistant" ? renderMarkdown(m.content) : <p>{m.content}</p>}
+                  {m.role === "assistant" && idx === lastAssistantIdx && lastMeta && (
+                    <div className="agent-meta">
+                      {lastMeta.citations?.length > 0 && (
+                        <div className="agent-cites">
+                          <span className="muted">来源：</span>
+                          {lastMeta.citations.map((c, i) => (
+                            <button
+                              type="button"
+                              key={`${c.document_id}-${c.chunk_id}-${i}`}
+                              className="agent-cite"
+                              onClick={() => viewCitation(c)}
+                              title="查看原文片段"
+                            >
+                              {c.title}
+                              {c.page ? `（第 ${c.page} 页）` : c.section ? `（${c.section}）` : ""}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {lastMeta.toolCalls?.length > 0 && (
+                        <details className="agent-tools">
+                          <summary>工具执行记录（{lastMeta.toolCalls.length} 步）</summary>
+                          <ol>
+                            {lastMeta.toolCalls.map((t, i) => (
+                              <li key={i} className={t.ok ? "" : "tool-failed"}>
+                                <code>{t.tool}</code>
+                                <span className="muted"> {t.duration_ms}ms</span>
+                                {t.args && Object.keys(t.args).length > 0 && (
+                                  <span className="muted"> · {JSON.stringify(t.args)}</span>
+                                )}
+                                {t.result_summary && (
+                                  <pre className="agent-tool-result">{t.result_summary}</pre>
+                                )}
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                      )}
+                      {lastMeta.usage && (
+                        <div className="agent-usage-line muted">
+                          本次 {lastMeta.steps ?? lastMeta.toolCalls?.length ?? 0} 步 ·{" "}
+                          {lastMeta.usage.total_tokens || 0} tokens · 估算 $
+                          {Number(lastMeta.usage.estimated_cost || 0).toFixed(5)}
+                          {lastMeta.stopReason === "limit" ? " · 已达工具调用上限" : ""}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
-            {streaming.active && (
+            {busy && (
               <div className="ai-msg ai-msg-assistant">
-                <div className="ai-msg-role">AI</div>
+                <div className="ai-msg-role">Agent</div>
                 <div className="ai-msg-body">
-                  {streaming.reasoning && <details className="ai-reasoning"><summary>思考过程</summary><p>{streaming.reasoning}</p></details>}
-                  {streaming.text ? renderMarkdown(streaming.text) : <p className="muted">正在生成…</p>}
+                  <p className="muted">正在检索知识库并生成回答…（可点击取消）</p>
                 </div>
+              </div>
+            )}
+            {citationView && (
+              <div className="citation-view">
+                <div className="citation-view-head">
+                  <strong>{citationView.title}</strong>
+                  <span className="muted">
+                    {citationView.page ? `第 ${citationView.page} 页` : citationView.section || ""}
+                  </span>
+                  <button type="button" className="icon-btn" onClick={() => setCitationView(null)} aria-label="关闭">
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+                <pre className="citation-view-text">{citationView.text}</pre>
               </div>
             )}
           </div>
 
           <div className="ai-composer">
             <div className="ai-composer-tools">
-              <select value={mode} onChange={(e) => setMode(e.target.value)} className="select-sm">
-                {MODES.map((m) => (
-                  <option key={m.key} value={m.key}>{m.label}</option>
-                ))}
-              </select>
               <label className="ai-thinking" title="深度思考会明显增加耗时与 token 用量">
                 <input
                   type="checkbox"
                   checked={thinking}
                   onChange={(e) => setThinking(e.target.checked)}
-                  disabled={streaming.active}
+                  disabled={busy}
                 />
                 深度思考
               </label>
-              <button type="button" className="btn btn-sm" onClick={() => setShowFiles((v) => !v)}>
-                <Icon name="folder" size={15} />
-                资料 {selectedFiles.length ? `(${selectedFiles.length})` : ""}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={saveLast} title="把最后一条 AI 回答保存为私人笔记">
-                <Icon name="save" size={15} />保存为笔记
-              </button>
-              <span className="ai-composer-hint">资料仅在你主动选择后才会发送给外部 AI</span>
+              <span className="ai-composer-hint">
+                问题与检索到的资料片段会发送给 DeepSeek。Agent 只读分析，不修改或公开资料。
+              </span>
             </div>
-
-            {showFiles && (
-              <div className="ai-file-picker">
-                {libraryFiles.length === 0 ? (
-                  <p className="empty-inline">资料库还没有文件。</p>
-                ) : (
-                  libraryFiles.map((f) => {
-                    const supported = AI_EXT.has(f.ext);
-                    return (
-                      <label className={`ai-file-item${supported ? "" : " disabled"}`} key={f.id} title={supported ? "" : "该格式暂不支持 AI 解析"}>
-                        <input
-                          type="checkbox"
-                          disabled={!supported}
-                          checked={selectedFiles.includes(f.id)}
-                          onChange={() => toggleFile(f.id)}
-                        />
-                        <Icon name="file" size={15} />
-                        <span>{f.original_name}</span>
-                      </label>
-                    );
-                  })
-                )}
-              </div>
-            )}
-
-            {selectedFileObjs.length > 0 && (
-              <div className="ai-selected-files">
-                {selectedFileObjs.map((f) => (
-                  <span className="tag" key={f.id}>
-                    {f.original_name}
-                    <button type="button" className="tag-x" onClick={() => toggleFile(f.id)} aria-label="移除">
-                      <Icon name="close" size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
             <div className="ai-input-row">
               <textarea
                 rows={3}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={configured ? "输入问题，Enter 发送，Shift+Enter 换行" : "AI 未配置"}
+                placeholder={configured ? "向整个知识库提问，Enter 发送，Shift+Enter 换行" : "AI 未配置"}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    send();
+                    ask();
                   }
                 }}
-                disabled={!configured || streaming.active}
+                disabled={!configured || busy}
               />
-              {streaming.active ? (
+              {busy ? (
                 <button type="button" className="btn btn-danger ai-send" onClick={stop}>
-                  <Icon name="stop" size={16} />停止
+                  <Icon name="stop" size={16} />取消
                 </button>
               ) : (
-                <button type="button" className="btn btn-primary ai-send" onClick={send} disabled={!configured || !input.trim()}>
-                  <Icon name="send" size={16} />发送
+                <button
+                  type="button"
+                  className="btn btn-primary ai-send"
+                  onClick={ask}
+                  disabled={!configured || !input.trim()}
+                >
+                  <Icon name="send" size={16} />提问
                 </button>
               )}
             </div>

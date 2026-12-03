@@ -135,6 +135,34 @@ class Settings(BaseSettings):
     # 无法内置，按需配置 YYYY-MM-DD（逗号分隔），留空表示不减免。
     ai_peak_holidays: str = ""
 
+    # ---- v1.8.0 自主知识库 Agent ----
+    # 本地语义向量：默认关闭。可设为 fastembed 并额外安装 fastembed 后才启用；
+    # 未启用时检索使用「全文 FTS5 + AI 查询扩展」，绝不伪造向量索引。
+    ai_embedding_provider: str = "none"  # none / fastembed
+    ai_embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    # Agent 工具调用循环上限（单次问答）
+    agent_max_tool_calls: int = 8
+    agent_timeout_seconds: int = 180
+    ai_max_tool_result_chars: int = 8000
+    # Agent 检索时用模型扩展同义 / 相关词（真实查询扩展，不伪造向量）
+    agent_query_expansion: bool = True
+    # 自动整理流水线（阶段级预算 / 重试 / 限流）
+    ingest_max_attempts: int = 5
+    ingest_worker_poll_seconds: int = 5
+    ingest_retry_base_seconds: int = 60
+    ingest_max_pages: int = 500
+    ingest_max_chars: int = 2_000_000
+    ingest_parse_timeout_seconds: int = 120
+    ingest_max_file_mb: int = 50
+    # 每份资料 AI 整理的输入字符上限（约 = token*2），防止一次批量上传失控
+    ingest_max_input_chars: int = 30000
+    ingest_ai_max_tokens: int = 4000
+    # 每份资料的处理预算（token 上限），超出即暂停而不是继续烧钱
+    ingest_doc_token_budget: int = 20000
+    # 图片 / 扫描件 OCR：默认关闭（服务器未安装 tesseract）。开启前必须真实安装引擎，
+    # 否则流水线会如实标记「无法提取文字」，绝不假装已理解图片内容。
+    ingest_ocr_enabled: bool = False
+
     @field_validator("cookie_secure", mode="before")
     @classmethod
     def _blank_cookie_secure_means_auto(cls, value):

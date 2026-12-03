@@ -17,6 +17,14 @@ python-multipart>=0.0.9
 # PDF 文本提取（AI 学习助手读取 PDF 资料，仅服务端解析）
 pypdf>=5.0
 
+# v1.8.0 文档解析（自动整理流水线；只读取文本，不执行任何内容 / 宏）
+python-docx>=1.1.0
+python-pptx>=1.0.0
+openpyxl>=3.1.0
+# 本地语义向量为可选项：默认不安装、不启用。需要时额外安装 fastembed 并设置
+# AI_EMBEDDING_PROVIDER=fastembed；未安装时检索自动使用全文 + AI 查询扩展。
+# fastembed>=0.4.0
+
 # 短信服务（阿里云短信认证）HTTP 请求
 httpx>=0.28.0
 

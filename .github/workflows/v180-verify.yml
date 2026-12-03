@@ -1,0 +1,108 @@
+name: v180 Verify (isolated)
+
+# 隔离验证分支专用：绝不部署、绝不合并 main。
+# 触发方式：
+#   * push 到 v180-verify 分支（CI 只跑验证/只读探测）
+#   * 手动 workflow_dispatch（可指定 confirm）
+# 该工作流只做两件事：
+#   1) 通过已授权的部署 SSH 通道做「只读」服务器资源探测（不打印任何密钥）；
+#   2) 在 Linux runner 上跑全量后端测试 + 前端构建（含 POSIX 用例）。
+on:
+  push:
+    branches: [v180-verify]
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: '输入 run 才会执行（仅验证，不部署）'
+        required: false
+        default: 'run'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chenji-v180-verify
+  cancel-in-progress: false
+
+jobs:
+  server-info:
+    name: Server resources (read-only)
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[server-info]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Configure SSH
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/chenji_deploy_key
+          chmod 600 ~/.ssh/chenji_deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+      - name: Collect read-only server facts
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s" <<'REMOTE'
+          set +e
+          echo "=== HOST ==="
+          uname -srm
+          echo "nproc=$(nproc)"
+          lscpu 2>/dev/null | grep -E '^(Architecture|Model name|CPU\(s\)|Thread\(s\) per core|Core\(s\) per socket)' || true
+          echo "=== MEMORY ==="
+          free -h 2>/dev/null || true
+          grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null || true
+          echo "=== DISK ==="
+          df -h / /opt /var/lib/docker 2>/dev/null || df -h /
+          echo "=== LOAD ==="
+          uptime || true
+          echo "=== DOCKER VERSION ==="
+          docker version --format 'server={{.Server.Version}}' 2>/dev/null || echo "docker-unavailable"
+          echo "=== CONTAINERS ==="
+          docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' 2>/dev/null || true
+          echo "=== CONTAINER RESOURCES ==="
+          docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}' 2>/dev/null || true
+          echo "=== PYTHON IN BACKEND ==="
+          docker exec chenji_hub_backend python -c "import sys;print('backend-python',sys.version.split()[0])" 2>/dev/null || echo "backend-not-running"
+          echo "=== OCR / EMBEDDING AVAILABILITY ==="
+          docker exec chenji_hub_backend sh -lc 'command -v tesseract || echo no-tesseract; python -c "import importlib.util as u;print(\"pytesseract\",bool(u.find_spec(\"pytesseract\")));print(\"PIL\",bool(u.find_spec(\"PIL\")));print(\"fastembed\",bool(u.find_spec(\"fastembed\")));print(\"onnxruntime\",bool(u.find_spec(\"onnxruntime\")))"' 2>/dev/null || true
+          echo "=== BACKUP DIRS ==="
+          du -sh /opt/chenji-backups 2>/dev/null || true
+          ls -1 /opt/chenji-backups/daily 2>/dev/null | tail -5 || true
+          echo "=== END ==="
+          REMOTE
+
+  tests:
+    name: Linux full regression + frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Backend compile
+        working-directory: backend
+        run: python -m compileall app
+      - name: Backend import
+        working-directory: backend
+        run: python -c "import app.main"
+      - name: Full backend regression (Linux, includes POSIX cases)
+        run: python -m unittest discover -s tests -t . -v
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend build
+        working-directory: frontend
+        run: npm ci && npm run build

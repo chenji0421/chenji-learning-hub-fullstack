@@ -49,7 +49,7 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-TOOL_VERSION = "1.6.3"
+TOOL_VERSION = "1.8.0"
 MANIFEST_PREFIX = "chenji_backup_"
 DB_PREFIX = "chenji_hub_"
 UPLOADS_PREFIX = "chenji_uploads_"
@@ -67,6 +67,21 @@ V170_TABLES = (
     "ai_conversations",
     "ai_messages",
     "ai_usage_logs",
+)
+# v1.8.0 自主知识库 Agent 新增表。首次从 v1.7.0 升级时部署前备份的仍是旧库
+# （没有这些表），必须允许；一旦库里出现任意一张 v1.8.0 表，就要求这一组齐全，
+# 避免升级后的备份继续只校验旧版 / v1.7.0 的表。
+V180_TABLES = (
+    "app_settings",
+    "knowledge_categories",
+    "ingest_jobs",
+    "documents",
+    "document_chunks",
+    "document_embeddings",
+    "knowledge_points",
+    "document_relations",
+    "agent_runs",
+    "agent_tool_calls",
 )
 DEFAULT_CONSISTENCY_RETRIES = 3
 DEFAULT_CONSISTENCY_DELAY = 2.0
@@ -325,14 +340,19 @@ def _db_schema_version(db_file: Path) -> str:
         }
     finally:
         conn.close()
-    return "v1.7.0" if any(t in names for t in V170_TABLES) else "legacy"
+    if any(t in names for t in V180_TABLES):
+        return "v1.8.0"
+    if any(t in names for t in V170_TABLES):
+        return "v1.7.0"
+    return "legacy"
 
 
 def _db_required_tables(db_file: Path) -> tuple[list[str], list[str]]:
     """返回 (已存在的业务表, 缺失的必备表)。
 
     * 旧版核心表在任何版本都必须存在；
-    * 若库已是 v1.7.0 结构，则六张新表也必须齐全。
+    * 若库已是 v1.7.0 结构，则六张 v1.7.0 新表也必须齐全；
+    * 若库已是 v1.8.0 结构，则 v1.7.0 与 v1.8.0 的表都必须齐全。
     """
     conn = sqlite3.connect(str(db_file))
     try:
@@ -346,9 +366,23 @@ def _db_required_tables(db_file: Path) -> tuple[list[str], list[str]]:
         conn.close()
     missing = [name for name in REQUIRED_TABLES if name not in names]
     present = [name for name in REQUIRED_TABLES if name in names]
-    if any(t in names for t in V170_TABLES):
+    is_v180 = any(t in names for t in V180_TABLES)
+    if is_v180 or any(t in names for t in V170_TABLES):
         missing.extend(name for name in V170_TABLES if name not in names)
+    if is_v180:
+        missing.extend(name for name in V180_TABLES if name not in names)
     return present, missing
+
+
+def _db_required_tables_for_manifest(db_file: Path) -> list[str]:
+    """manifest 里记录的必备表清单（按实际 schema 版本决定）。"""
+    version = _db_schema_version(db_file)
+    tables = list(REQUIRED_TABLES)
+    if version in ("v1.7.0", "v1.8.0"):
+        tables.extend(V170_TABLES)
+    if version == "v1.8.0":
+        tables.extend(V180_TABLES)
+    return tables
 
 
 def _db_note_file_paths(db_file: Path) -> list[str]:
@@ -914,7 +948,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
                     "size": db_size,
                     "sha256": db_sha,
                     "integrity_check": integrity,
-                    "required_tables": list(REQUIRED_TABLES),
+                    "schema_version": _db_schema_version(db_file),
+                    "required_tables": _db_required_tables_for_manifest(db_file),
                     "table_counts": _table_counts(db_file),
                 },
                 "uploads": uploads_meta,

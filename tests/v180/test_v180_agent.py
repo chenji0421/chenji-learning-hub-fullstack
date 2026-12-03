@@ -31,6 +31,7 @@ from app.models import (
 from app.kb_models import (
     AgentRun,
     AiBudgetReservation,
+    AppSetting,
     Document,
     DocumentChunk,
     DocumentEmbedding,
@@ -939,6 +940,16 @@ class CrossProcessBudgetTest(unittest.TestCase):
         finally:
             db.close()
 
+    def _clean_quota(self):
+        db = SessionLocal()
+        try:
+            db.query(AppSetting).filter(
+                AppSetting.key.in_(list(budget._QUOTA_KEYS))
+            ).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
     def test_reservation_shared_across_sessions_and_denies_over_limit(self):
         db = SessionLocal()
         try:
@@ -970,6 +981,71 @@ class CrossProcessBudgetTest(unittest.TestCase):
                 settings.ai_daily_budget_usd = old_budget
                 self._clean()
         finally:
+            db.close()
+
+    def test_db_quota_overrides_config(self):
+        """管理员在后台改的额度存到 app_settings，运行时优先于配置默认值。"""
+        self._clean_quota()
+        db = SessionLocal()
+        old_limit = settings.ai_daily_token_limit
+        try:
+            settings.ai_daily_token_limit = 10  # 配置里很小
+            budget.set_limits(
+                db,
+                daily_token_limit=1_000_000,
+                daily_budget_usd=1.0,
+                foreground_reserve_tokens=200_000,
+                foreground_reserve_cost_usd=0.2,
+            )
+            limits = budget.effective_limits(db)
+            self.assertEqual(limits["daily_token_limit"], 1_000_000)
+            self.assertEqual(limits["foreground_reserve_tokens"], 200_000)
+            self.assertEqual(limits["background_token_cap"], 800_000)
+        finally:
+            settings.ai_daily_token_limit = old_limit
+            self._clean_quota()
+            db.close()
+
+    def test_background_cannot_eat_foreground_reserve(self):
+        """后台整理最多用到「每日上限 − 前台预留」，前台仍可用满每日上限。"""
+        self._clean()
+        self._clean_quota()
+        db = SessionLocal()
+        old_limit, old_budget = settings.ai_daily_token_limit, settings.ai_daily_budget_usd
+        try:
+            settings.ai_daily_budget_usd = 0  # 关闭费用维度，单测 token
+            used = budget.snapshot(db)["used_tokens"]
+            total = used + 1000
+            budget.set_limits(
+                db,
+                daily_token_limit=total,
+                daily_budget_usd=0,
+                foreground_reserve_tokens=400,
+                foreground_reserve_cost_usd=0,
+            )
+            # 后台可用上限 = total - 400 = used + 600
+            rid, reason = budget.reserve(
+                db, owner="worker:big", tokens=700, cost=0.0, kind="background"
+            )
+            self.assertIsNone(rid)
+            self.assertIn("预算", reason)
+            # 600 以内允许
+            rid_ok, reason_ok = budget.reserve(
+                db, owner="worker:ok", tokens=500, cost=0.0, kind="background"
+            )
+            self.assertIsNotNone(rid_ok, reason_ok)
+            # 前台问答仍可用满每日上限（已预留 500 + 500 = 1000 恰好到达）
+            rid_fg, reason_fg = budget.reserve(
+                db, owner="chat", tokens=500, cost=0.0, kind="foreground"
+            )
+            self.assertIsNotNone(rid_fg, reason_fg)
+            budget.release(db, rid_ok)
+            budget.release(db, rid_fg)
+        finally:
+            settings.ai_daily_token_limit = old_limit
+            settings.ai_daily_budget_usd = old_budget
+            self._clean_quota()
+            self._clean()
             db.close()
 
     def test_max_active_concurrency_is_shared(self):
@@ -1232,6 +1308,67 @@ class EmbeddingFilterTest(unittest.TestCase):
             self.assertTrue(all(h["document_id"] == doc_id for h in hits))
             # 只应命中当前模型（同一 chunk 只出现一次）
             self.assertEqual(len([h for h in hits if h["document_id"] == doc_id]), 1)
+        finally:
+            db.close()
+
+
+class EmbeddingReindexPrivacyTest(unittest.TestCase):
+    """存量增量补建向量时，必须遵守 AI 授权边界。"""
+
+    def test_reindex_skips_ai_excluded_document(self):
+        from unittest import mock
+
+        from app.routers.agent import reindex_embeddings
+
+        file_id, doc_id = _processed_doc("向量补建隐私测试：热力学第二定律。")
+        db = SessionLocal()
+        try:
+            lib = db.get(LibraryFile, file_id)
+            lib.ai_excluded = True
+            db.commit()
+            with mock.patch.object(embeddings, "is_available", return_value=True), \
+                 mock.patch.object(
+                     embeddings, "status",
+                     return_value={"enabled": True, "version": "test:model"},
+                 ), \
+                 mock.patch.object(embeddings, "index_document", return_value="ok") as idx:
+                result = reindex_embeddings(
+                    document_id=doc_id, limit=200, db=db, admin=None
+                )
+            idx.assert_not_called()
+            self.assertEqual(result["excluded"], 1)
+            self.assertEqual(result["reindexed"], 0)
+            doc = db.get(Document, doc_id)
+            self.assertEqual(doc.embedding_status, "skipped")
+            self.assertEqual(
+                db.query(DocumentEmbedding)
+                .filter(DocumentEmbedding.document_id == doc_id)
+                .count(),
+                0,
+            )
+        finally:
+            db.close()
+
+    def test_reindex_indexes_allowed_document(self):
+        from unittest import mock
+
+        from app.routers.agent import reindex_embeddings
+
+        _file_id, doc_id = _processed_doc("向量补建授权测试：动量守恒。")
+        db = SessionLocal()
+        try:
+            with mock.patch.object(embeddings, "is_available", return_value=True), \
+                 mock.patch.object(
+                     embeddings, "status",
+                     return_value={"enabled": True, "version": "test:model"},
+                 ), \
+                 mock.patch.object(embeddings, "index_document", return_value="ok") as idx:
+                result = reindex_embeddings(
+                    document_id=doc_id, limit=200, db=db, admin=None
+                )
+            idx.assert_called_once()
+            self.assertEqual(result["reindexed"], 1)
+            self.assertEqual(result["excluded"], 0)
         finally:
             db.close()
 

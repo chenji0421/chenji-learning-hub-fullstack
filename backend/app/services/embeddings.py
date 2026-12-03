@@ -132,7 +132,19 @@ def _load_model():
             }
             if settings.ai_embedding_cache_dir:
                 kwargs["cache_dir"] = settings.ai_embedding_cache_dir
-            _model = TextEmbedding(**kwargs)
+            model = TextEmbedding(**kwargs)
+            # 完整性校验：真实跑一次小探测，确认维度与固定模型一致。
+            # 模型文件损坏 / 下载到不兼容版本 / 缓存被串改时，这里会立刻失败，
+            # 而不是把错误维度的向量写进索引让语义检索悄悄失效。
+            expected = int(settings.ai_embedding_expected_dim or 0)
+            probe = next(iter(model.embed(["完整性校验"])))
+            dim = len(probe)
+            if expected and dim != expected:
+                raise EmbeddingUnavailable(
+                    f"向量维度 {dim} 与预期 {expected} 不一致"
+                    f"（模型 {settings.ai_embedding_model}），已拒绝写入向量索引"
+                )
+            _model = model
             _last_error = None
             return _model
         except Exception as exc:
@@ -234,6 +246,9 @@ def status() -> dict:
         "provider": "fastembed",
         "model": settings.ai_embedding_model,
         "version": model_version(),
+        "expected_dim": int(settings.ai_embedding_expected_dim or 0),
+        "cache_dir": settings.ai_embedding_cache_dir or "",
+        "hf_endpoint_set": bool(settings.hf_endpoint),
         "threads": settings.ai_embedding_threads,
         "required_free_mb": required,
         "unload_after_use": settings.ai_embedding_unload_after_use,
@@ -333,8 +348,12 @@ def clear_all(db) -> int:
     return int(n or 0)
 
 
-def stale_document_ids(db, limit: int = 200) -> list[int]:
-    """已解析但缺少当前模型向量的文档 id（用于增量重建）。"""
+def stale_document_ids(db, limit: int = 200, skip_ids: set[int] | None = None) -> list[int]:
+    """已解析但缺少当前模型向量的文档 id（用于增量重建）。
+
+    skip_ids：明确不应处理的文档（例如已撤回 AI 授权的私人资料），
+    直接跳过，既不计入待补建，也不把它算作「剩余未完成」。
+    """
     from app.kb_models import Document, DocumentChunk, DocumentEmbedding
 
     version = model_version()
@@ -344,8 +363,11 @@ def stale_document_ids(db, limit: int = 200) -> list[int]:
         .filter(Document.full_text != "")
     )
     ids = [r[0] for r in q.all()]
+    skip_ids = skip_ids or set()
     out = []
     for did in ids:
+        if did in skip_ids:
+            continue
         chunk_n = db.query(DocumentChunk.id).filter(DocumentChunk.document_id == did).count()
         emb_n = (
             db.query(DocumentEmbedding.id)

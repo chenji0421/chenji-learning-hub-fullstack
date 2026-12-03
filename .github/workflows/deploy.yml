@@ -262,6 +262,10 @@ jobs:
             echo "No env secrets payload; leaving production .env unchanged."
           fi
 
+          # v1.9.1：把旧的 AI 额度 / 向量配置迁移到新默认值。
+          # 只改「缺失」或「仍是旧默认值」的键，管理员自定义的值保留；先备份。
+          bash "$DEPLOY_PATH/scripts/ensure-ai-env.sh" "$DEPLOY_PATH/.env"
+
           cd "$DEPLOY_PATH"
           bash scripts/inspect-production-data.sh
           bash scripts/deploy-production.sh

@@ -4,6 +4,40 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.9.1] — 2026-12-03 · 实际使用问题收口与稳定性
+
+> 本轮聚焦「每日 Token 不足」「语义向量为 0」「真实分类验证」三个实机问题，不新增产品模块。
+
+### 修复（每日 Token 不足）
+- 每日 AI 额度改为**数据库可配置**（`app_settings`），运行时优先于配置默认值：管理员可在「知识 Agent」页面直接修改，立即生效，历史用量记录不清零
+- 默认每日上限由 20 万提升到 **200 万 tokens**，每日预算保持 **$1**
+- 新增**前台问答预留**（默认 20 万 tokens / $0.20）：后台自动整理最多只能用到「每日上限 − 前台预留」，保证批量整理不会耗尽前台问答额度
+- 预算预留区分 `foreground`（前台问答）与 `background`（后台整理）两类；仍复用原有 SQLite `ai_budget_reservations` 跨进程预留机制
+
+### 修复（语义向量数量为 0）
+- 排查并补充诊断：Agent 状态接口新增 `embedding_counts`（按 `disabled / unavailable / skipped / ok / pending` 分组），知识 Agent 页面如实展示「向量索引已建 / 未建及原因」
+- 定位关键成因：① 历史资料在向量模型可用前入库，不会自动补建；② 国内服务器访问 huggingface.co 常被阻断（`HF_ENDPOINT` 为空）导致模型下载失败；③ 模型缓存目录不在持久卷上，容器重建后需重新下载
+- 修复缓存持久化：`docker-compose.server.yml` 默认 `AI_EMBEDDING_CACHE_DIR=/app/data/models`（位于数据卷），重建容器不再重复下载模型
+- 存量资料向量补建复用既有增量接口 `POST /api/admin/agent/reindex`：只补缺少当前模型向量的文档，复用已提取文本与分块，不重跑 OCR、不调用 DeepSeek；串行处理并共用跨进程重资源闸门，避免 OOM
+- API 与 Worker **不会各加载一份模型**：由 `resource_gate` 数据卷文件锁保证同一时刻最多一个进程持有模型，用完立即卸载
+
+### 安全（分类调整不扩大 AI 授权）
+- 新增回归测试：移动 / 合并分类只改元数据与展示文件夹，**不修改** `library_files.ai_excluded` / `library_folders.ai_disabled`，AI 授权范围不因目录调整而扩大
+
+### 上线收口（生产实测根因与配置迁移）
+- 生产只读实测确认根因：`.env` 中 `AI_DAILY_TOKEN_LIMIT=200000` 覆盖了代码新默认值（`app_settings` 无覆盖行）；向量 Provider 已是 `fastembed` 且依赖已安装，但 29 份文档全部为 `unavailable`、向量 0 条，原因是 `HF_ENDPOINT` 为空 + 缓存目录为空，入库时模型下载失败
+- 新增 `scripts/ensure-ai-env.sh` 并接入部署流程：**只**在键缺失或仍是旧默认值时迁移（2,000,000 tokens / 前台预留 200,000 / `$0.20` / `fastembed` / 缓存 `/app/data/models` / `HF_ENDPOINT=https://hf-mirror.com`），管理员自定义值保留，修改前备份 `.env`，可重复执行
+- 模型缓存位于数据卷但**不在每日备份范围内**（备份只归档数据库与 `uploads`），避免反复备份可重建的大文件
+- 向量加载新增**维度完整性校验**（bge-small-zh-v1.5 = 512）：加载后用探测文本实跑，维度不符即拒绝写入索引；支持把模型预下载到本地目录以严格固定版本
+
+### 安全（存量向量补建）
+- `POST /api/admin/agent/reindex` 复用 `access.document_ai_allowed`：**跳过**已撤回 AI 授权的文件 / 文件夹资料，不读取其正文、不建向量，也不计入「剩余待处理」
+
+### 验证（本地，Mock / 隔离库，未消耗真实额度）
+- 后端全量：**154 tests OK**（Windows 跳过 9 个 POSIX 用例，CI Linux 会执行）
+- 新增：前台预留不被后台吃光、数据库额度覆盖配置、分类移动 / 合并不改变 AI 授权范围、补建向量跳过 AI 排除资料、向量维度不符拒绝加载
+- 前端构建通过
+
 ## [1.9.0] — 2026-12-03 · 多级知识体系与智能分类
 
 > 说明：v1.8.1 已用于资料上传修复并上线；本轮新增「多级知识体系」属于新功能，按语义版本记为 **v1.9.0**。本版本只围绕智能分类与分类树 UI，不新增无关功能。

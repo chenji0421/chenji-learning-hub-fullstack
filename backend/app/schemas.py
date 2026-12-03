@@ -951,6 +951,18 @@ class IngestSettingsUpdate(BaseModel):
     auto_ingest_enabled: bool
 
 
+class AiQuotaUpdate(BaseModel):
+    """AI 每日额度设置（管理员可改，运行时以数据库为准）。
+
+    0 表示该维度不限制；前台预留不能超过对应的每日上限。
+    """
+
+    daily_token_limit: int = Field(default=2_000_000, ge=0)
+    daily_budget_usd: float = Field(default=1.0, ge=0)
+    foreground_reserve_tokens: int = Field(default=200_000, ge=0)
+    foreground_reserve_cost_usd: float = Field(default=0.20, ge=0)
+
+
 class EnqueueAllRequest(BaseModel):
     """批量整理现有资料：必须先确认，接口会返回预计处理范围。"""
 

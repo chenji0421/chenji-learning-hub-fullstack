@@ -402,6 +402,11 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+  agentUpdateQuota: (payload) =>
+    request("/api/admin/agent/ai-quota", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
 };
 
 // AI 流式对话：POST SSE，逐事件回调。返回一个可 abort 的控制器。

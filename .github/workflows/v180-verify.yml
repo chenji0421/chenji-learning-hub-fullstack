@@ -7,6 +7,11 @@ on:
   push:
     branches: [v180-verify, v180-verify-1203]
   workflow_dispatch:
+    inputs:
+      load_model:
+        description: "真实加载一次向量模型做探测（会临时占用约 260MB 内存，用完即卸）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,8 +65,25 @@ jobs:
           docker exec chenji_hub_backend sh -lc 'ls -l /app/data/*.db* 2>/dev/null || true' 2>&1 || true
           echo "=== BACKUP COUNTS ==="
           for d in daily pre-deploy manual; do printf "%s: " "$d"; ls -1 /opt/chenji-backups/$d/*.json 2>/dev/null | wc -l; done
+          echo "=== AI / EMBEDDING ENV (whitelist, no secrets) ==="
+          docker exec chenji_hub_backend sh -lc 'env | grep -E "^(AI_EMBEDDING_|HF_ENDPOINT|AI_DAILY_|AI_FOREGROUND_)" | sort' 2>&1 || true
+          echo "=== EMBEDDING STATUS (no model load) ==="
+          docker exec chenji_hub_backend python -c "import json; from app.services import embeddings; print(json.dumps(embeddings.status(), ensure_ascii=False))" 2>&1 || true
+          echo "=== FASTDEPENDENCY ==="
+          docker exec chenji_hub_backend python -c "import importlib.util; print('fastembed_installed=', importlib.util.find_spec('fastembed') is not None)" 2>&1 || true
+          echo "=== EMBEDDING DB FACTS ==="
+          docker exec chenji_hub_backend python -c "import sqlite3; c=sqlite3.connect('/app/data/chenji_hub.db'); print('emb_rows=', c.execute('select count(*) from document_embeddings').fetchone()[0]); print('emb_models=', c.execute('select model, dim, count(*) from document_embeddings group by model, dim').fetchall()); print('doc_status=', c.execute('select embedding_status, count(*) from documents group by embedding_status').fetchall()); print('quota_rows=', c.execute(\"select key, value from app_settings where key like 'ai_%'\").fetchall())" 2>&1 || true
+          echo "=== MODEL CACHE ==="
+          docker exec chenji_hub_backend sh -lc 'du -sh /app/data/models 2>/dev/null; find /app/data/models -maxdepth 3 -type f 2>/dev/null | head -20' 2>&1 || true
           echo "=== END ==="
           REMOTE
+      - name: Real model load probe (opt-in)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.load_model == 'true'
+        run: |
+          set -euo pipefail
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "docker exec chenji_hub_backend python -c \"from app.services import embeddings; import json; v=embeddings.embed_texts(['完整性校验探测'])[0]; print('LOAD_OK dim=', len(v)); print(json.dumps(embeddings.status(), ensure_ascii=False))\""
 
   tests:
     name: Linux full regression (POSIX + OCR)

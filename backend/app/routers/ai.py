@@ -105,14 +105,15 @@ def ai_status(
 ):
     used_tokens, used_cost = _usage_today(db, admin.id)
     price = ai_client.pricing_for(settings.deepseek_model)
+    limits = budget.effective_limits(db)
     return {
         "enabled": settings.ai_enabled,
         "configured": ai_client.is_configured(),
         "model": settings.deepseek_model,
         "known_model": ai_client.is_known_model(settings.deepseek_model),
         "default_thinking": settings.ai_default_thinking,
-        "daily_token_limit": settings.ai_daily_token_limit,
-        "daily_budget_usd": settings.ai_daily_budget_usd,
+        "daily_token_limit": limits["daily_token_limit"],
+        "daily_budget_usd": limits["daily_budget_usd"],
         "max_input_tokens": settings.ai_max_input_tokens,
         "max_output_tokens": settings.ai_max_output_tokens,
         "price_cache_hit_per_m": price["cache_hit"],
@@ -207,15 +208,15 @@ async def chat(
 
     used_tokens, used_cost = _usage_today(db, admin.id)
     snap = budget.snapshot(db)
-    # 全站（含 Worker）已用 + 有效预留触顶 → 直接拒绝
+    # 全站（含 Worker）已用 + 有效预留触顶 → 直接拒绝（前台按每日总上限算）
     if (
-        settings.ai_daily_token_limit
-        and snap["used_tokens"] + snap["reserved_tokens"] >= settings.ai_daily_token_limit
+        snap["daily_token_limit"]
+        and snap["used_tokens"] + snap["reserved_tokens"] >= snap["daily_token_limit"]
     ):
         raise HTTPException(status_code=429, detail="已达到今日 AI 用量上限")
     if (
-        settings.ai_daily_budget_usd
-        and snap["used_cost"] + snap["reserved_cost"] >= settings.ai_daily_budget_usd
+        snap["daily_budget_usd"]
+        and snap["used_cost"] + snap["reserved_cost"] >= snap["daily_budget_usd"]
     ):
         raise HTTPException(status_code=429, detail="已达到今日 AI 预算上限")
     _check_rate(admin.id)

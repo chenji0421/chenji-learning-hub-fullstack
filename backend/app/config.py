@@ -126,8 +126,14 @@ class Settings(BaseSettings):
     # 开启思考时使用的推理强度：low / high / max（官方取值）
     ai_reasoning_effort: str = "high"
     # 每日用量保护：token 上限与预算上限（美元，按官方 USD 单价估算）。可配置软保护。
-    ai_daily_token_limit: int = 200000
+    # 运行时以数据库 app_settings 中的 AI 额度为准（管理员可在知识 Agent 页面修改）；
+    # 这里只是「数据库未覆盖时」的默认值。0 表示不限制该维度。
+    ai_daily_token_limit: int = 2_000_000
     ai_daily_budget_usd: float = 1.0
+    # 前台问答预留：后台自动整理最多只能用到「每日上限 − 前台预留」，
+    # 从而保证后台批量整理不会把前台问答额度吃光。0 表示不预留。
+    ai_foreground_reserve_tokens: int = 200_000
+    ai_foreground_reserve_cost_usd: float = 0.20
     # 并发 / 频率限制（内存版，单进程部署够用）
     ai_max_concurrency: int = 2
     ai_max_requests_per_min: int = 10
@@ -140,6 +146,10 @@ class Settings(BaseSettings):
     # 未启用时检索使用「全文 FTS5 + AI 查询扩展」，绝不伪造向量索引。
     ai_embedding_provider: str = "none"  # none / fastembed
     ai_embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    # 固定模型的向量维度（bge-small-zh-v1.5 = 512）。加载后会用一句探测文本
+    # 真实校验维度，不一致即拒绝写入索引，防止模型文件损坏 / 换错版本后
+    # 把错误维度的向量静默写进库。0 表示跳过校验（不建议）。
+    ai_embedding_expected_dim: int = 512
     # 模型推理线程数与缓存目录（限制 CPU 占用，避免拖慢网站）
     ai_embedding_threads: int = 1
     ai_embedding_cache_dir: str = ""

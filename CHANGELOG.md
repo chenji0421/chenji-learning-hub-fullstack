@@ -4,6 +4,21 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.8.1] — 2026-12-03 · 上传修复
+
+> 修复 v1.8.0 上线后发现的资料上传问题：宿主机 nginx 默认只接受 1MB 请求体，导致 PDF / 图片上传返回 `413`。同时补上知识 Agent 的剪贴板截图粘贴与清晰的上传错误提示。
+
+### 修复
+- 宿主机 nginx：为本站 vhost 增加 `client_max_body_size 64m;`（与容器内 `64m`、后端 `LIBRARY_MAX_FILE_MB=50` 匹配），大 PDF / 图片不再被边缘 nginx 拦截
+- 知识 Agent 上传区支持 **Ctrl+V 粘贴剪贴板截图**（PNG / JPEG / WebP），自动走解析 / OCR / 分类 / 索引 / 整理流程
+- 上传失败时显示可操作的中文提示：`413` 明确说明文件过大与上限，`502/503/504` 等给出重试建议；不再把 nginx 的 HTML 错误页吞成“请求失败（413）”
+- 新增 `scripts/ensure-host-nginx-upload.sh` 与手动工作流 `Ops · Host Nginx Upload Limit`：只读优先、逐文件备份、`nginx -t` 失败自动回滚、reload 后用 2MB 匿名上传探测
+
+### 验证
+- 真实浏览器（Edge / Chromium）：1.3MB PDF、PNG、WebP 上传成功；剪贴板截图粘贴成功；413 拦截显示中文提示
+- 后端全量回归：Windows `119 tests OK (skipped=8)`；CI Linux 将执行全部 POSIX 用例
+- 上传链路保持不变：扩展名白名单、文件头嗅探、路径隔离、50MB/5GB 容量限制、备份与费用控制均未放宽
+
 ## [1.8.0] — 2026-12-03 · 自主知识库 Agent
 
 > 本版本把「需要手动选资料的 AI 聊天助手」升级为「自动摄取、自动整理、全库检索」的个人知识库 Agent。已完成本地开发、Linux 全量回归、真实 OCR、真实中文语义向量、Docker Worker、Playwright 浏览器与真实 DeepSeek 隔离冒烟（8/10 次调用）；生产于 **2026-12-03** 从 v1.7.0 升级到 v1.8.0，OCR 与语义向量随本次部署启用。

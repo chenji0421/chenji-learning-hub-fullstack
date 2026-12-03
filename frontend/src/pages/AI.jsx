@@ -226,6 +226,35 @@ export default function AI({ user }) {
     }
   };
 
+  // Ctrl+V 粘贴剪贴板截图：image/* 转成 File，走与「选择文件」完全相同的
+  // 上传 → 解析 → OCR → 分类 → 摘要 → 索引链路；纯文本粘贴不拦截。
+  const handlePaste = (e) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+    const files = [];
+    for (const item of Array.from(clipboard.items || [])) {
+      if (item.kind !== "file" || !item.type || !item.type.startsWith("image/")) continue;
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      const subtype = (item.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:]/g, "")
+        .replace("T", "-")
+        .slice(0, 15);
+      const fallback = `粘贴截图-${stamp}-${files.length + 1}.${subtype}`;
+      files.push(
+        blob.name && !/^image\.(png|jpe?g|webp)$/i.test(blob.name)
+          ? blob
+          : new File([blob], fallback, { type: item.type || "image/png" })
+      );
+    }
+    if (!files.length) return;
+    e.preventDefault();
+    setNotice(`从剪贴板检测到 ${files.length} 张截图，正在上传…`);
+    uploadFiles(files);
+  };
+
   const ingestPending = async () => {
     setError("");
     try {
@@ -386,7 +415,7 @@ export default function AI({ user }) {
   })();
 
   return (
-    <div className="ai-page">
+    <div className="ai-page" onPaste={handlePaste}>
       <div className="page-head">
         <div>
           <h1>知识 Agent</h1>
@@ -485,9 +514,9 @@ export default function AI({ user }) {
           >
             <Icon name="upload" size={22} />
             <div>
-              <strong>拖拽文件到此处，或点击选择</strong>
+              <strong>拖拽 / 点击选择，或 Ctrl+V 粘贴截图</strong>
               <span className="muted">
-                PDF / Word / PPT / Excel / Markdown / TXT / 图片 / EPUB / 压缩包
+                PDF / JPG / PNG / WebP / Word / PPT / Excel / Markdown / TXT / EPUB / 压缩包
               </span>
             </div>
             <input

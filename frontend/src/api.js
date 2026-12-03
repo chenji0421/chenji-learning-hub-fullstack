@@ -10,10 +10,37 @@ const API_BASE = import.meta.env.VITE_API_URL || "";
 // 所有请求都带上 Cookie（本地开发和线上部署下前后端都同源）
 const WITH_CREDENTIALS = { credentials: "include" };
 
+// 后端返回 JSON；但 nginx 拒绝请求（如 413、502）时返回的是 HTML 错误页。
+// 先按文本读取再尝试解析，避免把「<html>...」当成空响应而丢失可读错误。
+async function readResponseBody(res) {
+  const text = await res.text().catch(() => "");
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// 没有后端 detail 时，用状态码给出可操作的中文提示（尤其是上传体积限制）。
+const STATUS_HINT = {
+  400: "请求内容有误，请检查后重试。",
+  401: "登录已失效，请重新登录。",
+  403: "没有权限执行该操作。",
+  404: "请求的内容不存在。",
+  413: "文件过大，服务器拒绝接收（单文件上限 64MB，后端限制 50MB）。请压缩或拆分后再试。",
+  429: "请求过于频繁或额度不足，请稍后再试。",
+  502: "服务器暂时不可用（502），请稍后重试。",
+  503: "服务暂时不可用（503），请稍后重试。",
+  504: "服务器响应超时（504），请稍后重试。",
+};
+
 function toError(res, data) {
   const detail = data?.detail;
   const msg =
-    typeof detail === "string" ? detail : detail?.[0]?.msg || `请求失败（${res.status}）`;
+    typeof detail === "string"
+      ? detail
+      : detail?.[0]?.msg || STATUS_HINT[res.status] || `请求失败（${res.status}）`;
   const err = new Error(msg);
   err.status = res.status; // 附带状态码，调用方可区分 401 未登录 vs 网络错误
   return err;
@@ -30,7 +57,7 @@ async function request(path, options = {}) {
 
   if (res.status === 204) return null;
 
-  const data = await res.json().catch(() => null);
+  const data = await readResponseBody(res);
   if (!res.ok) throw toError(res, data);
   return data;
 }
@@ -45,7 +72,7 @@ async function requestForm(path, { method = "POST", body } = {}) {
 
   if (res.status === 204) return null;
 
-  const data = await res.json().catch(() => null);
+  const data = await readResponseBody(res);
   if (!res.ok) throw toError(res, data);
   return data;
 }

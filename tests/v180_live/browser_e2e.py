@@ -7,6 +7,7 @@
 AI 流式输出 / 停止生成依赖真实额度，由 run_agent_live_smoke.py 在 API 层验证；
 本脚本不消耗任何 AI 额度。
 """
+import base64
 import json
 import os
 import subprocess
@@ -181,6 +182,35 @@ def wait_backend(timeout=90):
     raise RuntimeError("后端未就绪")
 
 
+def make_upload_samples(tmp: Path):
+    """生成真实可解析的上传样本：>1MB PDF（覆盖宿主机 nginx 默认 1MB 限制）、PNG、WebP。"""
+    from PIL import Image, ImageDraw
+    from pypdf import PdfWriter
+
+    pdf = tmp / "e2e-large.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    # 用大块元数据把文件撑到 1MB 以上，模拟用户真实的教材 / 扫描件体积。
+    writer.add_metadata({"/Title": "E2E large upload", "/Subject": "A" * 1_300_000})
+    with open(pdf, "wb") as fh:
+        writer.write(fh)
+
+    img = Image.new("RGB", (900, 640), (250, 250, 250))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 40, 860, 600), outline=(30, 30, 30), width=4)
+    draw.text((80, 120), "E2E SCREENSHOT 2026", fill=(20, 20, 20))
+    draw.text((80, 180), "OCR sample: Arduino sensor pinout", fill=(20, 20, 20))
+    png = tmp / "e2e-shot.png"
+    img.save(png)
+
+    webp = tmp / "e2e-shot.webp"
+    try:
+        img.save(webp, "WEBP")
+    except Exception:
+        webp = None
+    return pdf, png, webp
+
+
 def main() -> int:
     from playwright.sync_api import sync_playwright
 
@@ -280,6 +310,70 @@ def main() -> int:
             assert "还没有已整理的资料" not in ai_text, "自动整理结果未显示"
             assert "量子" in ai_text or "e2e-quantum" in ai_text
             assert "自动整理" in ai_text
+
+            # 真实上传：>1MB PDF + PNG + WebP（走页面隐藏 input，等同点击选择文件）
+            pdf, png, webp = make_upload_samples(TMP)
+            assert pdf.stat().st_size > 1_000_000, f"测试 PDF 未超过 1MB：{pdf.stat().st_size}"
+            agent_files = [pdf, png] + ([webp] if webp else [])
+            page.locator(".ai-page input[type=file]").first.set_input_files(
+                [str(p) for p in agent_files]
+            )
+            page.wait_for_function(
+                "(n) => document.body.innerText.includes(`已上传 ${n} 份资料`)",
+                arg=len(agent_files),
+                timeout=180000,
+            )
+            print(
+                "agent upload ok:",
+                [(p.name, p.stat().st_size) for p in agent_files],
+            )
+
+            # Ctrl+V 粘贴剪贴板截图：用真实 paste 事件携带 image/png
+            png_b64 = base64.b64encode(png.read_bytes()).decode()
+            page.evaluate(
+                """
+                (b64) => {
+                  const bin = atob(b64);
+                  const bytes = new Uint8Array(bin.length);
+                  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  const dt = new DataTransfer();
+                  dt.items.add(new File([bytes], "clipboard-shot.png", { type: "image/png" }));
+                  const ev = new Event("paste", { bubbles: true, cancelable: true });
+                  Object.defineProperty(ev, "clipboardData", { value: dt });
+                  document.querySelector(".ai-page").dispatchEvent(ev);
+                }
+                """,
+                png_b64,
+            )
+            page.wait_for_function(
+                "() => document.body.innerText.includes('已上传 1 份资料')", timeout=60000
+            )
+            assert "粘贴截图" in page.locator("body").inner_text() or "已上传 1 份资料" in page.locator("body").inner_text()
+            print("clipboard image paste ok")
+
+            # nginx 413（HTML 错误页）必须转成清晰中文，而不是“请求失败（413）”
+            page.route(
+                "**/api/admin/library/upload",
+                lambda route: route.fulfill(
+                    status=413,
+                    content_type="text/html; charset=utf-8",
+                    body="<html><body><h1>413 Request Entity Too Large</h1></body></html>",
+                ),
+            )
+            page.locator(".ai-page input[type=file]").first.set_input_files([str(png)])
+            page.wait_for_function(
+                "() => document.body.innerText.includes('文件过大')", timeout=30000
+            )
+            page.unroute("**/api/admin/library/upload")
+            page.screenshot(path=str(SHOTS / "desktop-agent-413.png"), full_page=True)
+            print("413 error hint ok")
+
+            queued = process_pending_jobs()
+            assert queued >= len(agent_files) + 1, f"上传后自动入队数量不足：{queued}"
+            print("uploaded files auto-ingested:", queued)
+            page.wait_for_timeout(1500)
+            page.screenshot(path=str(SHOTS / "desktop-agent-uploads.png"), full_page=True)
+
             page.locator(".agent-categories summary").click()
             page.once("dialog", lambda d: d.accept("测试分类新名"))
             page.locator('button[title="重命名分类"]').first.click()

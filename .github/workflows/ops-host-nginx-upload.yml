@@ -1,0 +1,70 @@
+name: Ops · Host Nginx Upload Limit
+
+# 宿主机 nginx 默认 client_max_body_size 只有 1MB，导致 PDF / 图片上传返回 413。
+# 本工作流复用现有部署 SSH 通道（只读 Secret，不打印任何密钥）：
+#   * apply=no（默认）：只报告本站 vhost 配置文件与当前 client_max_body_size；
+#   * apply=yes：逐文件备份 → 插入/提升为 64m → nginx -t（失败自动回滚）→ reload →
+#     用 2MB 匿名上传探测，确认不再是 413。
+# 只处理同时包含 chenji.felixfu.xyz 与 127.0.0.1:18080 的 vhost，不影响同机其他站点。
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "yes = 实际修改宿主机 nginx；其它值仅只读检查"
+        required: true
+        default: "no"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chenji-host-nginx-upload
+  cancel-in-progress: false
+
+jobs:
+  host-nginx:
+    name: Inspect / apply host nginx upload limit
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate deployment secrets
+        run: |
+          test -n "$DEPLOY_HOST" || (echo "DEPLOY_HOST is required" && exit 1)
+          test -n "$DEPLOY_USER" || (echo "DEPLOY_USER is required" && exit 1)
+          test -n "$DEPLOY_SSH_KEY" || (echo "DEPLOY_SSH_KEY is required" && exit 1)
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/chenji_deploy_key
+          chmod 600 ~/.ssh/chenji_deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+      - name: Check SSH connection
+        run: |
+          nc -vz -w 10 "$DEPLOY_HOST" "$DEPLOY_PORT"
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "echo ssh-ok"
+
+      - name: Inspect or apply host nginx upload limit
+        run: |
+          APPLY="${{ inputs.apply }}"
+          case "$APPLY" in
+            yes) APPLY=yes ;;
+            *) APPLY=no ;;
+          esac
+          echo "apply=$APPLY"
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=8 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "APPLY=$APPLY bash -s" < scripts/ensure-host-nginx-upload.sh

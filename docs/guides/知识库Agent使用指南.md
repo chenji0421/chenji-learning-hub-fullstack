@@ -1,7 +1,7 @@
-# 知识库 Agent 使用指南（v1.8.0）
+# 知识库 Agent 使用指南（v1.8.1）
 
-本文说明 v1.8.0「自动摄取 + 后台整理 + 全库检索问答」的用法、配置与边界。
-**本版为本地开发完成、待审核状态：未经授权不要 commit / push / deploy，也不要用真实 DeepSeek Key 批量跑资料。**
+本文说明 v1.8.0 / v1.8.1「自动摄取 + 后台整理 + 全库检索问答」的用法、配置与边界。
+**v1.8.0 已于 2026-12-03 上线；v1.8.1 修复了宿主机 nginx 1MB 上传限制，并支持 Ctrl+V 粘贴截图。**
 
 ## 一、产品定位
 
@@ -14,7 +14,12 @@
 主导航保持四个入口：**首页 / 资料库 / 知识库 / 知识 Agent**。
 
 资料进入方式：资料库「上传文件」（批量 / 拖拽）、「粘贴文字」（任意文本存为 `.txt`，同样进入自动整理）、
-以及在知识 Agent 页面直接拖拽上传。
+以及在知识 Agent 页面直接拖拽上传，或按 **Ctrl+V 粘贴剪贴板截图**（PNG / JPEG / WebP，无需先保存文件）。
+
+- 支持格式：PDF、JPG / JPEG / PNG / WebP / GIF / BMP、Word、PPT、Excel、Markdown、TXT、EPUB、常见压缩包。
+- 单文件上限 **50MB**（宿主机 nginx 放行 64MB，为 multipart 留出余量）；资料库总容量默认 5GB。
+- 上传后若超过 1MB 仍失败并提示 `413`，说明宿主机 nginx 未加 `client_max_body_size 64m;`，见
+  [服务器运维手册](./服务器运维手册.md) 第 6 节。
 
 ## 二、开启自动整理（必须先授权）
 
@@ -132,6 +137,10 @@ Agent 可调用 10 个后端真实执行的工具：`search_knowledge`、`search
 
 ## 九、常见问题
 
+- **上传 PDF / 图片报 413（文件过大）**：宿主机 nginx 默认只收 1MB。在 HTTPS 的 `server { }` 块加
+  `client_max_body_size 64m;`，`sudo nginx -t && sudo systemctl reload nginx`。可用
+  `APPLY=no bash scripts/ensure-host-nginx-upload.sh` 只读检查，`APPLY=yes` 安全应用（自动备份 / 回滚 / 探测）。
+- **Ctrl+V 没反应**：请先点一下页面（让焦点在知识 Agent 内），并确认剪贴板里是图片而不是文件路径；纯文本粘贴仍进入输入框。
 - **上传后一直「排队中」**：确认 worker 容器在运行；本地需 `python -m app.worker`。
 - **任务「已暂停」**：看错误信息——AI 未配置 / 预算用尽 / 上游限流。处理后在队列点「重试」。
 - **PDF 没被索引**：扫描件会走本地 OCR；若仍失败，界面会明确标记「OCR 未识别 / 超页数上限 / 未安装 OCR 组件」，不会伪造内容。

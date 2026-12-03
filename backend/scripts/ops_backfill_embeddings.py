@@ -16,6 +16,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
+
+# 容器内以 `python scripts/xxx.py` 运行时，sys.path[0] 是 scripts/，
+# 需要把 /app/backend 加回来才能 import app。
+_BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _BACKEND not in sys.path:
+    sys.path.insert(0, _BACKEND)
 
 from app.database import SessionLocal
 from app.kb_models import Document, DocumentChunk

@@ -82,6 +82,22 @@ class EmbeddingMemoryGuardTest(unittest.TestCase):
         with mock.patch.object(embeddings, "_read_int", side_effect=fake_read):
             self.assertEqual(embeddings._cgroup_available_mb(), 412)
 
+    def test_cgroup_reclaimable_cache_not_counted_as_used(self):
+        """页缓存可回收，不能把它当成真实占用而拒绝加载模型。"""
+        values = {
+            "/sys/fs/cgroup/memory.max": 512 * 1024 * 1024,
+            "/sys/fs/cgroup/memory.current": 200 * 1024 * 1024,
+        }
+
+        def fake_read(path):
+            return values.get(path)
+
+        with mock.patch.object(embeddings, "_read_int", side_effect=fake_read), \
+             mock.patch.object(
+                 embeddings, "_cgroup_reclaimable_mb", return_value=100
+             ):
+            self.assertEqual(embeddings._cgroup_available_mb(), 412)
+
     def test_model_is_unloaded_after_embedding(self):
         def fake_load():
             embeddings._model = FakeModel()

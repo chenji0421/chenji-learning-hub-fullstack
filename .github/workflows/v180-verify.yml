@@ -5,7 +5,7 @@ name: v180 Verify (isolated)
 # 只做验证：服务器只读探测、全量回归、真实 OCR / 向量 / Docker / 浏览器 E2E。
 on:
   push:
-    branches: [v180-verify, v180-verify-1203]
+    branches: [v180-verify, v180-verify-1203, v191-ops-1204]
   workflow_dispatch:
     inputs:
       load_model:
@@ -84,6 +84,94 @@ jobs:
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
             -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
             "docker exec chenji_hub_backend python -c \"from app.services import embeddings; import json; v=embeddings.embed_texts(['完整性校验探测'])[0]; print('LOAD_OK dim=', len(v)); print(json.dumps(embeddings.status(), ensure_ascii=False))\""
+
+  vector-backfill:
+    name: Vector backfill (production, authorized docs only)
+    if: contains(github.event.head_commit.message, '[backfill]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Configure SSH
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/chenji_deploy_key
+          chmod 600 ~/.ssh/chenji_deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+      - name: Backfill embeddings in small batches
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s" <<'REMOTE'
+          set +e
+          echo "=== DRY RUN ==="
+          docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python scripts/ops_backfill_embeddings.py --dry-run
+          for i in 1 2 3 4 5 6 7 8; do
+            echo "=== BATCH $i ==="
+            docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python scripts/ops_backfill_embeddings.py --batch 5
+            rc=$?
+            echo "batch_rc=$rc"
+            [ $rc -ne 0 ] && break
+          done
+          echo "=== FINAL DB ==="
+          docker exec chenji_hub_backend python -c "import sqlite3; c=sqlite3.connect('/app/data/chenji_hub.db'); print('emb_rows=', c.execute('select count(*) from document_embeddings').fetchone()[0]); print('models=', c.execute('select model, dim, count(*) from document_embeddings group by model, dim').fetchall()); print('status=', c.execute('select embedding_status, count(*) from documents group by embedding_status').fetchall())"
+          echo "=== MEMORY ==="
+          free -m
+          docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}' 2>/dev/null || true
+          REMOTE
+
+  semantic-probe:
+    name: Semantic retrieval probe (virtual data)
+    if: contains(github.event.head_commit.message, '[semantic-probe]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Configure SSH
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/chenji_deploy_key
+          chmod 600 ~/.ssh/chenji_deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+      - name: Run semantic probe inside production container
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python scripts/ops_semantic_probe.py"
+
+  classify-probe:
+    name: Real classification probe (virtual data, capped $0.01)
+    if: contains(github.event.head_commit.message, '[classify-probe]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Configure SSH
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/chenji_deploy_key
+          chmod 600 ~/.ssh/chenji_deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+      - name: Run classification probe inside production container
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python scripts/ops_classify_probe.py"
 
   tests:
     name: Linux full regression (POSIX + OCR)

@@ -61,6 +61,31 @@ def _read_int(path: str) -> int | None:
         return None
 
 
+def _cgroup_reclaimable_mb() -> int:
+    """cgroup 内可回收的页缓存 / slab（memory.stat）。
+
+    memory.current 会把页缓存也算成「已用」，但真正需要内存时内核会回收
+    它们。只按 current 计算会把可用内存严重低估（实测把 512MB 容器算成只剩
+    356MB，导致向量模型永远被安全闸门拒绝）。这里扣掉 inactive_file 与
+    可回收 slab，得到更接近真实可用量的估计。
+    """
+    total = 0
+    for path in ("/sys/fs/cgroup/memory.stat", "/sys/fs/cgroup/memory/memory.stat"):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] in (
+                        "inactive_file",
+                        "slab_reclaimable",
+                    ):
+                        total += int(parts[1])
+            return total // (1024 * 1024)
+        except (OSError, ValueError):
+            continue
+    return 0
+
+
 def _cgroup_available_mb() -> int | None:
     """容器可用内存（cgroup v2 / v1）。Docker 里 /proc/meminfo 是宿主机视角，
     只看它会忽略 512MB 的容器上限。"""
@@ -68,12 +93,14 @@ def _cgroup_available_mb() -> int | None:
     limit = _read_int("/sys/fs/cgroup/memory.max")
     used = _read_int("/sys/fs/cgroup/memory.current")
     if limit and used is not None and limit < (1 << 60):
-        return max(0, (limit - used) // (1024 * 1024))
+        reclaimable = _cgroup_reclaimable_mb() * 1024 * 1024
+        return max(0, (limit - max(0, used - reclaimable)) // (1024 * 1024))
     # cgroup v1
     limit = _read_int("/sys/fs/cgroup/memory/memory.limit_in_bytes")
     used = _read_int("/sys/fs/cgroup/memory/memory.usage_in_bytes")
     if limit and used is not None and limit < (1 << 60):
-        return max(0, (limit - used) // (1024 * 1024))
+        reclaimable = _cgroup_reclaimable_mb() * 1024 * 1024
+        return max(0, (limit - max(0, used - reclaimable)) // (1024 * 1024))
     return None
 
 

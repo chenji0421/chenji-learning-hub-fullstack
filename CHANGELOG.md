@@ -29,6 +29,7 @@
 - 新增 `scripts/ensure-ai-env.sh` 并接入部署流程：**只**在键缺失或仍是旧默认值时迁移（2,000,000 tokens / 前台预留 200,000 / `$0.20` / `fastembed` / 缓存 `/app/data/models` / `HF_ENDPOINT=https://hf-mirror.com`），管理员自定义值保留，修改前备份 `.env`，可重复执行
 - 模型缓存位于数据卷但**不在每日备份范围内**（备份只归档数据库与 `uploads`），避免反复备份可重建的大文件
 - 向量加载新增**维度完整性校验**（bge-small-zh-v1.5 = 512）：加载后用探测文本实跑，维度不符即拒绝写入索引；支持把模型预下载到本地目录以严格固定版本
+- 修正容器可用内存估算：cgroup 的 `memory.current` 含可回收页缓存，之前把 512MB 容器误算成只剩 356MB，导致模型永远被安全闸门拒绝；现按 `memory.stat` 扣除 `inactive_file` / 可回收 slab 再判断，不调高服务器、不降低安全余量
 
 ### 安全（存量向量补建）
 - `POST /api/admin/agent/reindex` 复用 `access.document_ai_allowed`：**跳过**已撤回 AI 授权的文件 / 文件夹资料，不读取其正文、不建向量，也不计入「剩余待处理」

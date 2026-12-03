@@ -362,6 +362,33 @@ export const api = {
       `/api/admin/agent/documents/${documentId}/chunks?start=${start}&limit=${limit}`
     ),
   agentCategories: () => request("/api/admin/agent/categories"),
+  agentCategoryTree: () => request("/api/admin/agent/categories/tree"),
+  agentMoveCategory: (id, parentId = null) =>
+    request(`/api/admin/agent/categories/${id}/move`, {
+      method: "PUT",
+      body: JSON.stringify({ parent_id: parentId }),
+    }),
+  agentMergeCategory: (id, targetIds = []) =>
+    request(`/api/admin/agent/categories/${id}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ target_ids: targetIds }),
+    }),
+  agentCategoryOperations: (limit = 10) =>
+    request(`/api/admin/agent/categories/operations?limit=${limit}`),
+  agentOptimizePreview: (useAi = false) =>
+    request("/api/admin/agent/categories/optimize/preview", {
+      method: "POST",
+      body: JSON.stringify({ use_ai: !!useAi }),
+    }),
+  agentOptimizeApply: (plan, summary = "") =>
+    request("/api/admin/agent/categories/optimize/apply", {
+      method: "POST",
+      body: JSON.stringify({ plan, summary }),
+    }),
+  agentUndoCategoryOperation: (operationId) =>
+    request(`/api/admin/agent/categories/operations/${operationId}/undo`, {
+      method: "POST",
+    }),
   agentUpdateCategory: (id, payload) =>
     request(`/api/admin/agent/categories/${id}`, {
       method: "PUT",

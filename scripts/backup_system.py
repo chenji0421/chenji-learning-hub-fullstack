@@ -84,6 +84,12 @@ V180_TABLES = (
     "agent_tool_calls",
     "ai_budget_reservations",
 )
+# v1.8.1 多级知识体系新增表（单独成组：v1.8.0 生产库在部署前还没有这些表，
+# 不能因此被判为「备份不完整」而阻塞部署闸门）。
+V181_TABLES = (
+    "document_category_links",
+    "category_operations",
+)
 DEFAULT_CONSISTENCY_RETRIES = 3
 DEFAULT_CONSISTENCY_DELAY = 2.0
 
@@ -353,6 +359,8 @@ def _db_schema_version(db_file: Path) -> str:
         }
     finally:
         conn.close()
+    if any(t in names for t in V181_TABLES):
+        return "v1.8.1"
     if any(t in names for t in V180_TABLES):
         return "v1.8.0"
     if any(t in names for t in V170_TABLES):
@@ -379,11 +387,14 @@ def _db_required_tables(db_file: Path) -> tuple[list[str], list[str]]:
         conn.close()
     missing = [name for name in REQUIRED_TABLES if name not in names]
     present = [name for name in REQUIRED_TABLES if name in names]
+    is_v181 = any(t in names for t in V181_TABLES)
     is_v180 = any(t in names for t in V180_TABLES)
-    if is_v180 or any(t in names for t in V170_TABLES):
+    if is_v180 or is_v181 or any(t in names for t in V170_TABLES):
         missing.extend(name for name in V170_TABLES if name not in names)
-    if is_v180:
+    if is_v180 or is_v181:
         missing.extend(name for name in V180_TABLES if name not in names)
+    if is_v181:
+        missing.extend(name for name in V181_TABLES if name not in names)
     return present, missing
 
 
@@ -391,10 +402,12 @@ def _db_required_tables_for_manifest(db_file: Path) -> list[str]:
     """manifest 里记录的必备表清单（按实际 schema 版本决定）。"""
     version = _db_schema_version(db_file)
     tables = list(REQUIRED_TABLES)
-    if version in ("v1.7.0", "v1.8.0"):
+    if version in ("v1.7.0", "v1.8.0", "v1.8.1"):
         tables.extend(V170_TABLES)
-    if version == "v1.8.0":
+    if version in ("v1.8.0", "v1.8.1"):
         tables.extend(V180_TABLES)
+    if version == "v1.8.1":
+        tables.extend(V181_TABLES)
     return tables
 
 

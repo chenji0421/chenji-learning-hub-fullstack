@@ -35,6 +35,8 @@ from app.schemas import (
     LibraryTextCreate,
 )
 from app.models import utcnow
+from app.kb_models import KnowledgeCategory
+from app.services import categories as category_service
 from app.services import ingest as ingest_service
 
 router = APIRouter(prefix="/api", tags=["library"])
@@ -183,12 +185,35 @@ def list_folders(
     db: Session = Depends(get_db),
     _admin=Depends(auth_service.require_admin),
 ):
-    """文件夹仅管理员可见（资料库是私人空间）。"""
-    return (
+    """文件夹仅管理员可见（资料库是私人空间）。带多级 parent_id 与文件数。"""
+    counts = dict(
+        db.query(LibraryFile.folder_id, func.count(LibraryFile.id))
+        .filter(
+            LibraryFile.is_deleted == False,  # noqa: E712
+            LibraryFile.folder_id != None,  # noqa: E711
+        )
+        .group_by(LibraryFile.folder_id)
+        .all()
+    )
+    rows = (
         db.query(LibraryFolder)
         .order_by(LibraryFolder.sort_order.asc(), LibraryFolder.id.asc())
         .all()
     )
+    return [
+        {
+            "id": f.id,
+            "name": f.name,
+            "parent_id": f.parent_id,
+            "sort_order": f.sort_order,
+            "ai_disabled": bool(f.ai_disabled),
+            "category_id": f.category_id,
+            "file_count": int(counts.get(f.id, 0)),
+            "created_at": f.created_at,
+            "updated_at": f.updated_at,
+        }
+        for f in rows
+    ]
 
 
 @router.post(
@@ -223,6 +248,36 @@ def update_folder(
     if payload.parent_id == folder_id:
         raise HTTPException(status_code=400, detail="文件夹不能作为自己的父级")
     data = payload.model_dump(exclude_unset=True)
+    # 防环：不能移动到自己的后代文件夹下
+    if "parent_id" in data and data["parent_id"] is not None:
+        parent_folder = db.get(LibraryFolder, data["parent_id"])
+        if parent_folder is None:
+            raise HTTPException(status_code=400, detail="父文件夹不存在")
+        seen: set[int] = set()
+        cur = parent_folder
+        while cur is not None and cur.id not in seen:
+            if cur.id == folder_id:
+                raise HTTPException(
+                    status_code=400, detail="不能移动到自己的子文件夹下"
+                )
+            seen.add(cur.id)
+            cur = db.get(LibraryFolder, cur.parent_id) if cur.parent_id else None
+    # 镜像文件夹与知识分类保持同步（避免出现两套冲突的目录）
+    if folder.category_id:
+        cat = db.get(KnowledgeCategory, folder.category_id)
+        if cat is not None:
+            if data.get("name"):
+                cat.name = str(data["name"]).strip()[:120] or cat.name
+            if "parent_id" in data:
+                parent_cat_id = None
+                if data["parent_id"] is not None:
+                    pf = db.get(LibraryFolder, data["parent_id"])
+                    if pf is not None and pf.category_id:
+                        parent_cat_id = pf.category_id
+                ok, why = category_service.can_move(db, cat.id, parent_cat_id)
+                if not ok:
+                    raise HTTPException(status_code=400, detail=why)
+                cat.parent_id = parent_cat_id
     became_disabled = data.get("ai_disabled") is True and not folder.ai_disabled
     for field, value in data.items():
         setattr(folder, field, value)

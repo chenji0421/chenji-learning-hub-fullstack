@@ -293,6 +293,37 @@ def main() -> int:
             page.wait_for_timeout(1500)
             assert "粘贴测试资料" in page.locator("body").inner_text(), "粘贴文字未出现在资料列表"
             print("paste text ok")
+
+            # v1.8.1：资料库文件夹树（新建子文件夹 / 缩进 / 更多菜单）
+            page.get_by_role("button", name="新建文件夹").click()
+            page.wait_for_selector(".modal input", timeout=10000)
+            page.locator(".modal input").first.fill("E2E顶级")
+            page.locator(".modal-foot .btn-primary").click()
+            page.wait_for_timeout(1000)
+            assert "E2E顶级" in page.locator("body").inner_text(), "新建文件夹未出现"
+            page.locator(".library-folder-row", has_text="E2E顶级").locator(
+                ".cat-more > .icon-btn"
+            ).first.click()
+            page.get_by_role("button", name="新建子文件夹").click()
+            page.wait_for_selector(".modal input", timeout=10000)
+            page.locator(".modal input").first.fill("E2E子级")
+            page.locator(".modal-foot .btn-primary").click()
+            page.wait_for_timeout(1000)
+            assert "E2E子级" in page.locator("body").inner_text(), "新建子文件夹未出现"
+            child_style = page.locator(
+                ".library-folder-row", has_text="E2E子级"
+            ).get_attribute("style") or ""
+            assert "padding-left" in child_style and "padding-left: 0px" not in child_style, (
+                f"子文件夹没有缩进：{child_style}"
+            )
+            page.locator(".library-folder-row", has_text="E2E子级").locator(
+                ".cat-more > .icon-btn"
+            ).first.click()
+            page.get_by_role("button", name="重命名").click()
+            page.wait_for_selector(".modal input", timeout=10000)
+            page.locator(".modal-foot .btn").first.click()
+            page.wait_for_timeout(300)
+            print("library folder tree ok")
             processed = process_pending_jobs()
             assert processed >= 2, f"自动整理队列异常：{processed}"
             print("auto ingest jobs processed:", processed)
@@ -376,12 +407,45 @@ def main() -> int:
             page.wait_for_timeout(1500)
             page.screenshot(path=str(SHOTS / "desktop-agent-uploads.png"), full_page=True)
 
-            page.locator(".agent-categories summary").click()
+            # v1.8.1：真正的多级分类树（缩进 / 菜单重命名 / 移动弹窗 / 整理预览）
+            page.wait_for_selector(".cat-tree .cat-tree-item", timeout=20000)
+            items = page.locator(".cat-tree .cat-tree-item")
+            assert items.count() >= 2, "分类树节点不足"
+            pads = [
+                items.nth(i).get_attribute("style") or ""
+                for i in range(items.count())
+            ]
+            assert any("padding-left: 24px" in p or "padding-left: 40px" in p for p in pads), (
+                f"分类树没有多级缩进：{pads[:5]}"
+            )
+            page.locator(".cat-tree-item", has_text="自动分类").locator(
+                ".cat-more > .icon-btn"
+            ).first.click()
             page.once("dialog", lambda d: d.accept("测试分类新名"))
-            page.locator('button[title="重命名分类"]').first.click()
+            page.get_by_role("button", name="重命名").click()
             page.wait_for_timeout(1200)
             assert "测试分类新名" in page.locator("body").inner_text(), "分类重命名未生效"
-            print("agent results + category rename ok")
+            print("category tree + rename ok")
+
+            # 移动弹窗（选父分类）出现并可取消
+            page.locator(".cat-tree-item", has_text="测试分类新名").locator(
+                ".cat-more > .icon-btn"
+            ).first.click()
+            page.get_by_role("button", name="移到其他分类").click()
+            page.wait_for_selector(".modal select", timeout=10000)
+            page.locator(".modal-foot .btn").first.click()
+            page.wait_for_timeout(300)
+            print("category move dialog ok")
+
+            # 全库整理：本地分析生成方案（不消耗额度）
+            page.get_by_role("button", name="优化知识分类").click()
+            page.wait_for_selector(".cat-optimize-modal", timeout=10000)
+            page.get_by_role("button", name="本地分析（不耗额度）").click()
+            page.wait_for_selector(".cat-optimize-plan", timeout=30000)
+            page.screenshot(path=str(SHOTS / "desktop-category-optimize.png"), full_page=True)
+            page.locator(".cat-optimize-modal .modal-head .icon-btn").click()
+            page.wait_for_timeout(300)
+            print("category optimize preview ok")
 
             page.fill(".ai-composer textarea", "量子纠缠是什么？请引用资料。")
             page.click(".ai-send")

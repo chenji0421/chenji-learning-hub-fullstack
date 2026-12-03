@@ -489,6 +489,32 @@ def run_v180_migrations() -> None:
             cols = {c["name"] for c in inspector.get_columns("agent_runs")}
             if "citations" not in cols:
                 conn.execute(text("ALTER TABLE agent_runs ADD COLUMN citations JSON"))
+        # ---------------- v1.9.0 多级知识体系（仅追加列） ----------------
+        if "knowledge_categories" in tables:
+            cols = {c["name"] for c in inspector.get_columns("knowledge_categories")}
+            if "aliases" not in cols:
+                conn.execute(
+                    text("ALTER TABLE knowledge_categories ADD COLUMN aliases JSON")
+                )
+            if "merged_into_id" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE knowledge_categories "
+                        "ADD COLUMN merged_into_id INTEGER"
+                    )
+                )
+        if "documents" in tables:
+            cols = {c["name"] for c in inspector.get_columns("documents")}
+            if "category_reason" not in cols:
+                conn.execute(
+                    text("ALTER TABLE documents ADD COLUMN category_reason TEXT")
+                )
+        if "library_folders" in tables:
+            cols = {c["name"] for c in inspector.get_columns("library_folders")}
+            if "category_id" not in cols:
+                conn.execute(
+                    text("ALTER TABLE library_folders ADD COLUMN category_id INTEGER")
+                )
         if "app_settings" in tables:
             conn.execute(
                 text(
@@ -504,3 +530,34 @@ def run_v180_migrations() -> None:
         indexing.ensure_fts_schema(engine)
     except Exception:
         pass
+
+    _backfill_primary_category_links()
+
+
+def _backfill_primary_category_links() -> None:
+    """为已有 documents.category_id 补齐主分类关联行（v1.9.0 迁移，幂等）。
+
+    只新增缺失的 (document, category) 主关联，不修改、不删除任何旧数据；
+    分类已被删除或文档无分类的跳过。可重复执行。
+    """
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if not {"documents", "document_category_links", "knowledge_categories"} <= tables:
+        return
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO document_category_links "
+                "(document_id, category_id, is_primary, source, reason, created_at) "
+                "SELECT d.id, d.category_id, 1, 'backfill', "
+                "'v1.9.0 迁移补齐历史主分类', :ts "
+                "FROM documents d "
+                "JOIN knowledge_categories k ON k.id = d.category_id "
+                "WHERE d.category_id IS NOT NULL "
+                "AND NOT EXISTS ("
+                "  SELECT 1 FROM document_category_links l "
+                "  WHERE l.document_id = d.id AND l.category_id = d.category_id"
+                ")"
+            ),
+            {"ts": _utcnow_str()},
+        )

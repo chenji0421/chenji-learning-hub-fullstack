@@ -196,6 +196,13 @@ class Settings(BaseSettings):
     # OCR 与向量模型共用跨进程重资源闸门：OCR 愿意多等一会儿（它是任务主流程），
     # 避免与向量模型加载同时把内存顶到 OOM。
     ingest_ocr_resource_wait_seconds: int = 300
+    # ---------------- v1.8.1 多级知识分类 ----------------
+    # 分类树最大深度（含顶层）
+    category_max_depth: int = 4
+    # 给模型的现有分类上下文最大字符数（避免把整棵历史树塞进提示词）
+    category_context_max_chars: int = 6000
+    # 一次全库整理方案最多包含的操作数
+    category_optimize_max_ops: int = 30
 
     @field_validator("cookie_secure", mode="before")
     @classmethod

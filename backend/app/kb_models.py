@@ -46,6 +46,12 @@ class KnowledgeCategory(Base):
     created_by: ai（Agent 自动创建）/ manual（人工创建）。
     locked=True 时 Agent 不得再修改其归属或自动重分类。
     自动分类优先复用同名同父级分类，避免近义 / 过细的重复文件夹。
+
+    v1.9.0：
+    * aliases 保存同义 / 近义名称，匹配时一并比较，避免「生理学」「人体生理学」
+      这类近义名反复创建平行分类；
+    * merged_into_id 用于「合并分类」：被合并的节点保留在库中（供撤销与审计），
+      但在展示与检索中隐藏，其资料指向合并目标。
     """
 
     __tablename__ = "knowledge_categories"
@@ -61,6 +67,10 @@ class KnowledgeCategory(Base):
     created_by = Column(String(20), default="ai")
     locked = Column(Boolean, default=False)
     sort_order = Column(Integer, default=0)
+    # v1.9.0：近义 / 别名（JSON 字符串数组）
+    aliases = Column(JSON, default=list)
+    # v1.9.0：合并去向（被合并节点隐藏，可撤销）
+    merged_into_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -154,6 +164,8 @@ class Document(Base):
     indexed_at = Column(DateTime, nullable=True)
     embedding_status = Column(String(30), default="disabled")
     category_id = Column(Integer, nullable=True, index=True)
+    # v1.9.0：分类依据（AI 说明为何归入该路径），便于人工复核
+    category_reason = Column(Text, default="")
     ai_note_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
@@ -251,6 +263,50 @@ class AgentRun(Base):
     finished_at = Column(DateTime, nullable=True)
 
 
+class DocumentCategoryLink(Base):
+    """资料与分类的多对多关联（v1.9.0）。
+
+    documents.category_id 仍是「主分类」（兼容旧逻辑）；本表额外保存
+    is_primary=True 的主分类链接与跨主题的相关分类链接。
+    检索与工具读权限仍以 documents / 文件授权为准，本表只承载分类关系。
+    """
+
+    __tablename__ = "document_category_links"
+    __table_args__ = (
+        UniqueConstraint("document_id", "category_id", name="uq_doc_category_link"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, nullable=False, index=True)
+    category_id = Column(Integer, nullable=False, index=True)
+    is_primary = Column(Boolean, default=False)
+    source = Column(String(20), default="ai")  # ai / manual
+    reason = Column(String(500), default="")
+    created_at = Column(DateTime, default=utcnow)
+
+
+class CategoryOperation(Base):
+    """知识分类整理操作（审计 + 撤销快照）。
+
+    kind: optimize_apply（批量整理）/ manual_merge / manual_move 等。
+    status: applied / reverted。
+    snapshot 保存操作前受影响的分类、文档、链接与镜像文件夹旧状态，
+    撤销时按快照恢复；不触碰原始资料文件。
+    """
+
+    __tablename__ = "category_operations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String(40), default="optimize_apply")
+    status = Column(String(20), default="applied")
+    summary = Column(Text, default="")
+    plan = Column(JSON, default=dict)
+    snapshot = Column(JSON, default=dict)
+    skipped = Column(JSON, default=list)  # 因锁定等原因跳过的项
+    created_at = Column(DateTime, default=utcnow, index=True)
+    reverted_at = Column(DateTime, nullable=True)
+
+
 class AgentToolCall(Base):
     """Agent 单次工具调用记录：名称、参数、结果摘要、耗时。"""
 
@@ -279,4 +335,11 @@ V180_TABLES = (
     "agent_runs",
     "agent_tool_calls",
     "ai_budget_reservations",
+)
+
+# v1.9.0 多级知识体系新增表。单独成组：从 v1.8.0 升级时，部署前的旧库还没有
+# 这两张表，不能被误判为「备份不完整」而卡住 fail-closed 闸门。
+V181_TABLES = (
+    "document_category_links",
+    "category_operations",
 )

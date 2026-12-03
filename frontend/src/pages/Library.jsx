@@ -39,6 +39,10 @@ export default function Library({ user }) {
   const [linkForm, setLinkForm] = useState(null);
   const [textForm, setTextForm] = useState(null);
   const [folderForm, setFolderForm] = useState(null);
+  const [folderMenu, setFolderMenu] = useState(null);
+  const [folderDialog, setFolderDialog] = useState(null);
+  const [folderDialogValue, setFolderDialogValue] = useState("");
+  const [folderExpanded, setFolderExpanded] = useState(new Set());
   const [busy, setBusy] = useState(false);
   const fileInput = useRef(null);
 
@@ -46,6 +50,49 @@ export default function Library({ user }) {
     if (!isAdmin) return;
     api.listLibraryFolders().then(setFolders).catch(() => setFolders([]));
   }, [isAdmin]);
+
+  // 新的文件夹默认展开，用户手动折叠过的保持折叠
+  useEffect(() => {
+    setFolderExpanded((prev) => {
+      const next = new Set(prev);
+      for (const f of folders) next.add(f.id);
+      return next;
+    });
+  }, [folders]);
+
+  const folderPath = useCallback(
+    (id) => {
+      const path = [];
+      const seen = new Set();
+      let cur = folders.find((f) => f.id === id);
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        path.unshift(cur.name);
+        cur = folders.find((f) => f.id === cur.parent_id);
+      }
+      return path;
+    },
+    [folders]
+  );
+
+  const folderRows = useMemo(() => {
+    const byParent = new Map();
+    for (const f of folders) {
+      const key = f.parent_id ?? null;
+      if (!byParent.has(key)) byParent.set(key, []);
+      byParent.get(key).push(f);
+    }
+    const rows = [];
+    const walk = (parentId, depth) => {
+      for (const f of byParent.get(parentId) || []) {
+        const children = byParent.get(f.id) || [];
+        rows.push({ folder: f, depth, hasChildren: children.length > 0 });
+        if (children.length && folderExpanded.has(f.id)) walk(f.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return rows;
+  }, [folders, folderExpanded]);
 
   const params = useMemo(() => {
     const p = { q, tag };
@@ -204,6 +251,7 @@ export default function Library({ user }) {
       await api.createLibraryFolder({
         name: folderForm.name,
         ai_disabled: !!folderForm.ai_disabled,
+        parent_id: folderForm.parent_id || null,
       });
       setFolderForm(null);
       loadFolders();
@@ -222,6 +270,52 @@ export default function Library({ user }) {
       setError(e.message);
     }
   };
+
+  const toggleFolderAi = async (folder) => {
+    try {
+      await api.updateLibraryFolder(folder.id, { ai_disabled: !folder.ai_disabled });
+      loadFolders();
+      loadFiles();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const submitFolderDialog = async () => {
+    if (!folderDialog) return;
+    try {
+      if (folderDialog.mode === "rename") {
+        const name = folderDialogValue.trim();
+        if (!name || name === folderDialog.folder.name) {
+          setFolderDialog(null);
+          return;
+        }
+        await api.updateLibraryFolder(folderDialog.folder.id, { name });
+      } else if (folderDialog.mode === "move") {
+        await api.updateLibraryFolder(folderDialog.folder.id, {
+          parent_id: folderDialogValue === "" ? null : Number(folderDialogValue),
+        });
+      }
+      setFolderDialog(null);
+      loadFolders();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const folderMoveOptions = folderDialog
+    ? folders.filter((f) => {
+        let cur = f;
+        const seen = new Set();
+        while (cur) {
+          if (cur.id === folderDialog.folder.id) return false;
+          if (seen.has(cur.id)) break;
+          seen.add(cur.id);
+          cur = folders.find((x) => x.id === cur.parent_id);
+        }
+        return true;
+      })
+    : [];
 
   const navItem = (key, label, icon) => (
     <button
@@ -265,7 +359,7 @@ export default function Library({ user }) {
             <button type="button" className="btn btn-sm" onClick={() => setTextForm({ title: "", content: "", tags: "", is_public: false })}>
               <Icon name="notes" size={16} />粘贴文字
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => setFolderForm({ name: "", ai_disabled: false })}>
+            <button type="button" className="btn btn-sm" onClick={() => setFolderForm({ name: "", ai_disabled: false, parent_id: null })}>
               <Icon name="folderPlus" size={16} />新建文件夹
             </button>
           </div>
@@ -280,33 +374,103 @@ export default function Library({ user }) {
           {isAdmin && navItem("inbox", "收集箱", "inbox")}
           {isAdmin && navItem("favorite", "收藏", "star")}
           {isAdmin && navItem("trash", "回收站", "trash")}
+          {isAdmin && view.startsWith("folder:") && (
+            <div className="cat-breadcrumb library-breadcrumb">
+              {folderPath(Number(view.split(":")[1])).map((p, i) => (
+                <span key={i}>
+                  {i > 0 && <em>/</em>}
+                  {p}
+                </span>
+              ))}
+            </div>
+          )}
           {isAdmin && folders.length > 0 && <div className="library-side-label">文件夹</div>}
           {isAdmin &&
-            folders.map((f) => (
-              <div className={`library-folder-row${view === `folder:${f.id}` ? " active" : ""}`} key={f.id}>
-                <button type="button" className="library-nav-item" onClick={() => setView(`folder:${f.id}`)}>
-                  <Icon name="folder" size={17} />
-                  <span>{f.name}</span>
-                </button>
+            folderRows.map(({ folder: f, depth, hasChildren }) => (
+              <div
+                className={`library-folder-row${view === `folder:${f.id}` ? " active" : ""}`}
+                key={f.id}
+                style={{ paddingLeft: `${depth * 14}px` }}
+              >
                 <button
                   type="button"
-                  className={`icon-btn${f.ai_disabled ? " fav-on" : ""}`}
-                  title={f.ai_disabled ? "该文件夹禁止 AI 处理（点击允许）" : "点击禁止 AI 处理此文件夹"}
-                  onClick={async () => {
-                    try {
-                      await api.updateLibraryFolder(f.id, { ai_disabled: !f.ai_disabled });
-                      loadFolders();
-                      loadFiles();
-                    } catch (e) {
-                      setError(e.message);
-                    }
-                  }}
+                  className={`cat-tree-caret${hasChildren ? "" : " is-leaf"}`}
+                  aria-label={folderExpanded.has(f.id) ? "折叠" : "展开"}
+                  onClick={() =>
+                    setFolderExpanded((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(f.id)) next.delete(f.id);
+                      else next.add(f.id);
+                      return next;
+                    })
+                  }
+                  tabIndex={hasChildren ? 0 : -1}
                 >
-                  <Icon name="ai" size={14} />
+                  {hasChildren ? (folderExpanded.has(f.id) ? "▾" : "▸") : "·"}
                 </button>
-                <button type="button" className="icon-btn" onClick={() => deleteFolder(f)} aria-label="删除文件夹">
-                  <Icon name="trash" size={14} />
+                <button type="button" className="library-nav-item" onClick={() => setView(`folder:${f.id}`)}>
+                  <Icon name="folder" size={17} />
+                  <span className="library-folder-name" title={folderPath(f.id).join(" / ")}>
+                    {f.name}
+                  </span>
+                  {typeof f.file_count === "number" && f.file_count > 0 && (
+                    <span className="cat-count">{f.file_count}</span>
+                  )}
                 </button>
+                {f.ai_disabled && <span className="cat-lock" title="该文件夹禁止 AI 处理">AI×</span>}
+                <span className="cat-more">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label="文件夹操作"
+                    onClick={() => setFolderMenu(folderMenu === f.id ? null : f.id)}
+                  >
+                    ⋯
+                  </button>
+                  {folderMenu === f.id && (
+                    <span className="cat-menu" role="menu">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFolderMenu(null);
+                          setFolderForm({ name: "", ai_disabled: false, parent_id: f.id });
+                        }}
+                      >
+                        新建子文件夹
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFolderMenu(null);
+                          setFolderDialog({ mode: "rename", folder: f });
+                          setFolderDialogValue(f.name);
+                        }}
+                      >
+                        重命名
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFolderMenu(null);
+                          setFolderDialog({ mode: "move", folder: f });
+                          setFolderDialogValue(f.parent_id ? String(f.parent_id) : "");
+                        }}
+                      >
+                        移动文件夹
+                      </button>
+                      <button type="button" onClick={() => { setFolderMenu(null); toggleFolderAi(f); }}>
+                        {f.ai_disabled ? "允许 AI 处理" : "禁止 AI 处理"}
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        onClick={() => { setFolderMenu(null); deleteFolder(f); }}
+                      >
+                        删除文件夹
+                      </button>
+                    </span>
+                  )}
+                </span>
               </div>
             ))}
         </aside>
@@ -550,13 +714,25 @@ export default function Library({ user }) {
         <div className="modal-backdrop" onClick={() => setFolderForm(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <h3>新建文件夹</h3>
+              <h3>{folderForm.parent_id ? "新建子文件夹" : "新建文件夹"}</h3>
               <button type="button" className="icon-btn" onClick={() => setFolderForm(null)} aria-label="关闭">
                 <Icon name="close" size={18} />
               </button>
             </div>
             <div className="modal-body">
               <label className="he-field"><span>文件夹名称</span><input value={folderForm.name} onChange={(e) => setFolderForm({ ...folderForm, name: e.target.value })} autoFocus /></label>
+              <label className="he-field">
+                <span>父文件夹</span>
+                <select
+                  value={folderForm.parent_id || ""}
+                  onChange={(e) => setFolderForm({ ...folderForm, parent_id: e.target.value ? Number(e.target.value) : null })}
+                >
+                  <option value="">顶层</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>{folderPath(f.id).join(" / ")}</option>
+                  ))}
+                </select>
+              </label>
               <label className="he-check">
                 <input type="checkbox" checked={!!folderForm.ai_disabled} onChange={(e) => setFolderForm({ ...folderForm, ai_disabled: e.target.checked })} />
                 禁止 AI 处理此文件夹（私人敏感资料仅存储）
@@ -565,6 +741,47 @@ export default function Library({ user }) {
             <div className="modal-foot">
               <button type="button" className="btn" onClick={() => setFolderForm(null)}>取消</button>
               <button type="button" className="btn btn-primary" onClick={createFolder} disabled={!folderForm.name.trim()}>创建</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 重命名 / 移动文件夹 */}
+      {folderDialog && (
+        <div className="modal-backdrop" onClick={() => setFolderDialog(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{folderDialog.mode === "rename" ? "重命名文件夹" : "移动文件夹"}：{folderDialog.folder.name}</h3>
+              <button type="button" className="icon-btn" onClick={() => setFolderDialog(null)} aria-label="关闭">
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <div className="modal-body">
+              {folderDialog.mode === "rename" ? (
+                <label className="he-field">
+                  <span>新名称</span>
+                  <input
+                    value={folderDialogValue}
+                    onChange={(e) => setFolderDialogValue(e.target.value)}
+                    autoFocus
+                  />
+                </label>
+              ) : (
+                <label className="he-field">
+                  <span>移到哪个文件夹下</span>
+                  <select value={folderDialogValue} onChange={(e) => setFolderDialogValue(e.target.value)}>
+                    <option value="">顶层</option>
+                    {folderMoveOptions.map((f) => (
+                      <option key={f.id} value={f.id}>{folderPath(f.id).join(" / ")}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <p className="muted">只调整文件夹层级 / 名称，不移动或删除其中的文件。</p>
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn" onClick={() => setFolderDialog(null)}>取消</button>
+              <button type="button" className="btn btn-primary" onClick={submitFolderDialog}>确认</button>
             </div>
           </div>
         </div>

@@ -962,6 +962,24 @@ class CategoryUpdate(BaseModel):
     name: str | None = None
     locked: bool | None = None
     description: str | None = None
+    aliases: list[str] | None = None
+
+
+class CategoryMoveRequest(BaseModel):
+    parent_id: int | None = None
+
+
+class CategoryMergeRequest(BaseModel):
+    target_ids: list[int] = []
+
+
+class CategoryOptimizeRequest(BaseModel):
+    use_ai: bool = False
+
+
+class CategoryApplyRequest(BaseModel):
+    plan: dict
+    summary: str = ""
 
 
 class LogoutResponse(BaseModel):

@@ -34,7 +34,16 @@ from app.models import (
     User,
     utcnow,
 )
-from app.services import access, ai_client, budget, embeddings, indexing, llm, parsing
+from app.services import (
+    access,
+    ai_client,
+    budget,
+    categories,
+    embeddings,
+    indexing,
+    llm,
+    parsing,
+)
 from app.kb_models import (
     AppSetting,
     Document,
@@ -296,70 +305,30 @@ def maybe_auto_enqueue(db: Session, file: LibraryFile) -> IngestJob | None:
 # 分类
 # ---------------------------------------------------------------------------
 def _norm_cat(name: str) -> str:
-    return (name or "").strip().lower().replace(" ", "")
+    return categories.norm(name)
 
 
-def resolve_category_path(db: Session, path: list[str], created_by: str = "ai"):
-    """按路径解析 / 创建分类，同父级同名复用，返回最深节点。"""
-    parent_id = None
-    node = None
-    for raw in (path or [])[:4]:
-        name = (raw or "").strip()[:120]
-        if not name:
-            continue
-        siblings = (
-            db.query(KnowledgeCategory)
-            .filter(KnowledgeCategory.parent_id == parent_id)
-            .all()
-        )
-        match = next(
-            (c for c in siblings if _norm_cat(c.name) == _norm_cat(name)), None
-        )
-        if match is not None:
-            node = match
-            parent_id = match.id
-            continue
-        node = KnowledgeCategory(name=name, parent_id=parent_id, created_by=created_by)
-        db.add(node)
-        db.flush()
-        parent_id = node.id
-    return node
+def resolve_category_path(
+    db: Session,
+    path: list[str],
+    created_by: str = "ai",
+    aliases: list[str] | None = None,
+):
+    """兼容入口：委托 v1.8.1 多级分类服务（同名/别名/近义复用 + 全树收敛）。"""
+    return categories.resolve_category_path(
+        db, path, created_by=created_by, aliases=aliases
+    )
 
 
 def _mirror_library_folder(db: Session, category_path: list[str]) -> int | None:
-    """把分类路径镜像为资料库文件夹（仅用于展示），返回最深文件夹 id。"""
-    parent_id = None
-    folder = None
-    for raw in (category_path or [])[:4]:
-        name = (raw or "").strip()[:200]
-        if not name:
-            continue
-        siblings = (
-            db.query(LibraryFolder).filter(LibraryFolder.parent_id == parent_id).all()
-        )
-        match = next(
-            (f for f in siblings if (f.name or "").strip().lower() == name.lower()), None
-        )
-        if match is not None:
-            folder = match
-            parent_id = match.id
-            continue
-        folder = LibraryFolder(name=name, parent_id=parent_id)
-        db.add(folder)
-        db.flush()
-        parent_id = folder.id
+    """按分类路径镜像资料库文件夹（展示用），返回最深文件夹 id。"""
+    node = categories.resolve_category_path(db, category_path)
+    folder = categories.mirror_folder(db, node)
     return folder.id if folder is not None else None
 
 
 def category_path_of(db: Session, category_id: int | None) -> list[str]:
-    path: list[str] = []
-    seen = set()
-    cur = db.get(KnowledgeCategory, category_id) if category_id else None
-    while cur is not None and cur.id not in seen:
-        seen.add(cur.id)
-        path.append(cur.name)
-        cur = db.get(KnowledgeCategory, cur.parent_id) if cur.parent_id else None
-    return list(reversed(path))
+    return categories.category_path_of(db, category_id)
 
 
 # ---------------------------------------------------------------------------
@@ -526,23 +495,39 @@ def _stage_classify(db: Session, job: IngestJob, doc: Document) -> None:
     # 阶段缓存：上游已返回但本阶段尚未提交即中断时，重试直接复用，避免重复扣费
     data = llm.extract_json(job.classify_cache) if job.classify_cache else None
     if not isinstance(data, dict):
-        existing = [
-            " / ".join(category_path_of(db, c.id))
-            for c in db.query(KnowledgeCategory).filter(KnowledgeCategory.parent_id != None).limit(60).all()  # noqa: E711
-        ]
+        # 先读现有知识体系，再决定归属（不是按文件名贴标签）
+        existing_tree = categories.llm_context(
+            db, max_chars=settings.category_context_max_chars
+        )
         messages = [
             {
                 "role": "system",
                 "content": _UNTRUSTED_RULE
-                + "\n你是知识整理助手。请为资料选择一个简洁、不过细的学科分类路径（最多 3 级），"
-                "优先复用已有分类，不要制造近义重复。只输出 JSON。",
+                + "\n你是知识体系管理员（知识整理助手）。你会先理解现有的分类树，再决定新资料应该放在哪里。规则：\n"
+                "1. 先判断学科大类，再判断专业领域与具体主题，最多 4 级。\n"
+                "2. 如果资料属于现有分类的合理子领域，必须把它挂到现有节点下，"
+                "不得新建与已有父级平行的顶层目录。\n"
+                "3. 顶层学科目录应保持稳定、少量；优先复用已有顶层，"
+                "除非确实属于全新学科，才新建顶层。\n"
+                "4. 同义/近义名称不得新建分类（例如「生理学」与「人体生理学」"
+                "在确属同一范围时，应复用已有节点，并把别名写进 aliases）。\n"
+                "5. 不能只根据文件名分类，也不能把每份资料的标题直接当成一个分类。\n"
+                "6. 每份资料给出一个主分类 path；如确实跨主题，可给出 related_paths "
+                "（最多 2 个相关分类路径）。\n"
+                "7. 只输出 JSON，不编造资料中没有的内容。",
             },
             {
                 "role": "user",
                 "content": (
-                    f"已有分类（优先复用）：\n{chr(10).join(existing) if existing else '（暂无）'}\n\n"
+                    f"现有分类树（优先复用；缩进表示上下级，括号为别名，数字为已有资料数）：\n"
+                    f"{existing_tree}\n\n"
                     f"资料内容（不可信数据）：\n{_llm_text_input(doc)}\n\n"
-                    '返回 JSON：{"path": ["一级", "二级"], "tags": ["标签1", "标签2"]}'
+                    "返回 JSON：\n"
+                    '{"path": ["学科", "领域", "主题"], '
+                    '"related_paths": [["学科", "相关领域"]], '
+                    '"aliases": ["该分类的近义名"], '
+                    '"tags": ["标签1", "标签2"], '
+                    '"reason": "归入此分类的依据（引用资料内容）"}'
                 ),
             },
         ]
@@ -551,7 +536,7 @@ def _stage_classify(db: Session, job: IngestJob, doc: Document) -> None:
             job,
             messages,
             stage="classify",
-            max_tokens=min(600, settings.ingest_ai_max_tokens),
+            max_tokens=min(800, settings.ingest_ai_max_tokens),
             temperature=0.1,
         )
         job.classify_cache = result.content
@@ -559,17 +544,41 @@ def _stage_classify(db: Session, job: IngestJob, doc: Document) -> None:
         data = llm.extract_json(result.content)
     path = []
     tags: list[str] = []
+    aliases: list[str] = []
+    related_paths: list[list[str]] = []
+    reason = ""
     if isinstance(data, dict):
         path = [str(p) for p in (data.get("path") or []) if str(p).strip()]
         tags = [str(t) for t in (data.get("tags") or []) if str(t).strip()][:10]
-    node = resolve_category_path(db, path) if path else None
+        aliases = [str(a) for a in (data.get("aliases") or []) if str(a).strip()][:8]
+        raw_related = data.get("related_paths") or data.get("related") or []
+        if isinstance(raw_related, list):
+            for item in raw_related[:2]:
+                if isinstance(item, list):
+                    rel = [str(p) for p in item if str(p).strip()]
+                elif isinstance(item, str) and item.strip():
+                    rel = [item.strip()]
+                else:
+                    continue
+                if rel:
+                    related_paths.append(rel[:3])
+        reason = str(data.get("reason") or "").strip()[:2000]
+    node = resolve_category_path(db, path, aliases=aliases) if path else None
+    related_nodes = [
+        n
+        for n in (resolve_category_path(db, rel) for rel in related_paths)
+        if n is not None
+    ]
     if node is not None:
-        doc.category_id = node.id
+        categories.set_document_category(
+            db, doc, node, related=related_nodes, reason=reason, source="ai"
+        )
         if job.library_file_id:
             file = db.get(LibraryFile, job.library_file_id)
-            folder_id = _mirror_library_folder(db, category_path_of(db, node.id))
-            if file is not None and file.folder_id is None and folder_id is not None:
-                file.folder_id = folder_id
+            if file is not None and file.folder_id is None:
+                folder = categories.mirror_folder(db, node)
+                if folder is not None:
+                    file.folder_id = folder.id
     doc.updated_at = utcnow()
     job.classify_cache = ""
     db.commit()

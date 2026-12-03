@@ -1,0 +1,143 @@
+/* v1.8.1 多级知识分类树与分类整理 */
+
+/* 分类树需要横向空间：宽屏独占一整行，窄屏单列 */
+@media (min-width: 900px) {
+  .cat-panel { grid-column: 1 / -1; }
+}
+.cat-panel { min-width: 0; }
+.cat-total { font-size: .78rem; }
+
+.cat-breadcrumb {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  font-size: .78rem; color: var(--text-secondary);
+  padding: 4px 2px 8px; word-break: break-all;
+}
+.cat-breadcrumb em { color: var(--muted); font-style: normal; margin: 0 2px; }
+.library-breadcrumb { padding: 0 4px 8px; }
+
+/* ---------------- 可展开分类树 ---------------- */
+.cat-tree { list-style: none; margin: 4px 0 0; padding: 0; }
+.cat-tree-row { list-style: none; }
+.cat-tree-item {
+  display: flex; align-items: center; gap: 4px;
+  min-height: 30px; padding-right: 6px; border-radius: 7px;
+  min-width: 0;
+}
+.cat-tree-item:hover { background: var(--bg-subtle); }
+.cat-tree-item.active { background: color-mix(in srgb, var(--primary) 12%, transparent); }
+.cat-tree-caret {
+  flex: 0 0 18px; width: 18px; height: 22px; padding: 0;
+  border: none; background: transparent; color: var(--text-secondary);
+  cursor: pointer; font-size: .72rem; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.cat-tree-caret.is-leaf { color: var(--muted); cursor: default; opacity: .5; }
+.cat-tree-name {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 5px;
+  border: none; background: transparent; padding: 2px 0; text-align: left;
+  color: inherit; font-size: .86rem; cursor: pointer;
+}
+.cat-tree-label {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.cat-alias { color: var(--muted); font-size: .72rem; flex: 0 0 auto; }
+.cat-lock { font-size: .7rem; flex: 0 0 auto; }
+.cat-count {
+  flex: 0 0 auto; min-width: 20px; text-align: center;
+  font-size: .7rem; color: var(--text-secondary);
+  background: var(--bg-subtle); border-radius: 999px; padding: 1px 6px;
+}
+.cat-count em { font-style: normal; color: var(--muted); margin-left: 3px; font-size: .66rem; }
+
+/* 更多操作菜单（绝对定位，AI 面板内） */
+.cat-more { position: relative; flex: 0 0 auto; }
+.cat-more .icon-btn { font-size: 1rem; line-height: 1; }
+.cat-menu {
+  position: absolute; right: 0; top: calc(100% + 2px); z-index: 30;
+  min-width: 150px; display: flex; flex-direction: column;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; box-shadow: var(--shadow-lg); padding: 4px;
+}
+.cat-menu button {
+  display: flex; align-items: center; gap: 6px;
+  border: none; background: transparent; color: inherit;
+  text-align: left; padding: 7px 9px; border-radius: 6px;
+  font-size: .82rem; cursor: pointer; white-space: nowrap;
+}
+.cat-menu button:hover { background: var(--bg-subtle); }
+.cat-menu button.danger { color: var(--danger, #d33); }
+
+/* ---------------- 整理记录 ---------------- */
+.cat-ops { margin-top: 10px; font-size: .8rem; }
+.cat-ops summary { cursor: pointer; color: var(--text-secondary); }
+.cat-ops ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.cat-ops li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cat-op-status { font-size: .7rem; padding: 1px 6px; border-radius: 999px; background: var(--bg-subtle); }
+.cat-op-status.reverted { opacity: .65; }
+.cat-op-summary { flex: 1 1 180px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------- 整理方案弹窗 ---------------- */
+.cat-optimize-modal { max-width: 720px; }
+.cat-optimize-intro p { margin: 0 0 10px; line-height: 1.7; }
+.cat-optimize-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
+.cat-plan-summary { font-weight: 600; margin: 0 0 10px; }
+.cat-plan-ops { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; max-height: 46vh; overflow-y: auto; }
+.cat-plan-ops > li {
+  border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+  background: var(--bg-subtle);
+}
+.cat-plan-op-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cat-op-tag { font-size: .7rem; padding: 1px 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); }
+.cat-plan-path {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: .82rem; padding: 2px 0; word-break: break-all;
+}
+.cat-plan-arrow { color: var(--muted); }
+.cat-plan-after { color: var(--primary); font-weight: 500; }
+.cat-plan-reason { margin-top: 4px; font-size: .76rem; color: var(--text-secondary); }
+.cat-plan-skipped { margin-top: 10px; font-size: .8rem; }
+.cat-plan-skipped summary { cursor: pointer; color: var(--text-secondary); }
+
+/* ---------------- 资料库文件夹树 ---------------- */
+.library-folder-row { flex-wrap: wrap; align-items: center; }
+.library-folder-row > .library-nav-item { flex: 1 1 0; min-width: 0; overflow: hidden; }
+.library-folder-row > .cat-more { flex: 0 0 auto; }
+.library-folder-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.library-folder-row .cat-count { margin-right: 2px; }
+.library-folder-row .cat-more { margin-left: 2px; }
+/* 资料库侧栏有滚动裁剪，菜单改为行内展开，避免被裁掉 */
+.library-folder-row .cat-menu {
+  position: static; flex-basis: 100%; margin: 2px 0 4px 20px;
+  box-shadow: none; background: var(--bg-subtle);
+}
+
+/* ---------------- 移动端 ---------------- */
+@media (max-width: 640px) {
+  .cat-panel { grid-column: auto; }
+  .cat-tree-item { padding-right: 2px; }
+  .cat-menu { right: auto; left: 0; min-width: 140px; }
+  .cat-plan-ops { max-height: none; }
+  .cat-optimize-actions { justify-content: stretch; }
+  .cat-optimize-actions .btn { flex: 1 1 auto; }
+}
+
+/* 优化方案：关系不确定提示与低置信度候选 */
+.cat-plan-warn {
+  margin: 2px 0 6px 0;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8a5a00;
+  background: rgba(240, 173, 78, 0.14);
+  border-left: 3px solid #f0ad4e;
+  border-radius: 4px;
+}
+body.theme-dark .cat-plan-warn {
+  color: #f6c472;
+  background: rgba(240, 173, 78, 0.12);
+}
+.cat-plan-review summary { color: #8a5a00; }
+body.theme-dark .cat-plan-review summary { color: #f6c472; }
+.cat-plan-review li { margin-bottom: 8px; }

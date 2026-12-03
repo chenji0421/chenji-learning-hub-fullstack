@@ -331,6 +331,8 @@ class LibraryFolder(Base):
     sort_order = Column(Integer, default=0)
     # v1.8.0：该文件夹禁止 AI 自动整理（私人敏感资料仅存储，不发送外部模型）
     ai_disabled = Column(Boolean, default=False, nullable=False)
+    # v1.8.1：与知识分类树的镜像关联（AI 建立的展示文件夹跟随分类层级）
+    category_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 

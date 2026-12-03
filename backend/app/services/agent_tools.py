@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import KnowledgeNote, LibraryFile
-from app.services import access, ingest, retrieval
+from app.services import access, categories, ingest, retrieval
 from app.kb_models import (
     AgentToolCall,
     Document,
@@ -131,19 +131,24 @@ def tool_read_document_chunks(db: Session, args: dict) -> dict:
 
 
 def tool_list_categories(db: Session, args: dict) -> dict:
-    cats = db.query(KnowledgeCategory).order_by(KnowledgeCategory.id.asc()).all()
-    nodes = {
-        c.id: {
-            "id": c.id,
-            "name": c.name,
-            "parent_id": c.parent_id,
-            "path": ingest.category_path_of(db, c.id),
-            "locked": c.locked,
-            "created_by": c.created_by,
-        }
-        for c in cats
+    entries = categories.flat_tree_entries(db)
+    return {
+        "count": len(entries),
+        "categories": [
+            {
+                "id": e["id"],
+                "name": e["name"],
+                "parent_id": e["parent_id"],
+                "path": e["path"],
+                "depth": e["depth"],
+                "aliases": e["aliases"],
+                "locked": e["locked"],
+                "created_by": e["created_by"],
+                "document_count": e["document_count"],
+            }
+            for e in entries
+        ],
     }
-    return {"count": len(nodes), "categories": list(nodes.values())}
 
 
 def tool_classify_document(db: Session, args: dict) -> dict:
@@ -158,16 +163,47 @@ def tool_classify_document(db: Session, args: dict) -> dict:
         current = db.get(KnowledgeCategory, doc.category_id)
         if current is not None and current.locked:
             raise ToolError("该资料分类已被人为锁定，不能自动修改")
-    node = ingest.resolve_category_path(db, path, created_by="ai")
-    doc.category_id = node.id
+    aliases = args.get("aliases")
+    aliases = (
+        [str(a).strip() for a in aliases if str(a).strip()][:8]
+        if isinstance(aliases, list)
+        else []
+    )
+    node = categories.resolve_category_path(db, path, created_by="ai", aliases=aliases)
+    related_ids: list[int] = []
+    raw_related = args.get("related_paths")
+    if isinstance(raw_related, list):
+        for item in raw_related[:2]:
+            rel_path = item if isinstance(item, list) else [item]
+            rel = categories.resolve_category_path(db, [str(p) for p in rel_path if str(p).strip()])
+            if rel is not None and (node is None or rel.id != node.id):
+                related_ids.append(rel.id)
+    if node is not None:
+        related_nodes = [
+            c
+            for c in (db.get(KnowledgeCategory, cid) for cid in related_ids)
+            if c is not None
+        ]
+        categories.set_document_category(
+            db,
+            doc,
+            node,
+            related=related_nodes,
+            reason=str(args.get("reason") or "")[:2000],
+            source="ai",
+        )
     if doc.library_file_id and node is not None:
         file = db.get(LibraryFile, doc.library_file_id)
         if file is not None and file.folder_id is None:
-            folder_id = ingest._mirror_library_folder(db, ingest.category_path_of(db, node.id))
-            if folder_id is not None:
-                file.folder_id = folder_id
+            folder = categories.mirror_folder(db, node)
+            if folder is not None:
+                file.folder_id = folder.id
     db.commit()
-    return {"document_id": doc.id, "category_id": node.id if node else None, "path": path}
+    return {
+        "document_id": doc.id,
+        "category_id": node.id if node else None,
+        "path": categories.category_path_of(db, node.id) if node else path,
+    }
 
 
 def tool_generate_summary(db: Session, args: dict) -> dict:
@@ -360,10 +396,16 @@ TOOL_SCHEMAS = [
     _schema("list_categories", "查看现有知识分类树，分类时优先复用。", {}, []),
     _schema(
         "classify_document",
-        "把某份资料归入分类路径（自动复用或创建同级分类）。",
+        "把某份资料归入多级分类路径（优先复用已有同名/别名/近义节点，",
         {
             "document_id": {"type": "integer"},
             "path": {"type": "array", "items": {"type": "string"}},
+            "aliases": {"type": "array", "items": {"type": "string"}},
+            "related_paths": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "string"}},
+            },
+            "reason": {"type": "string"},
         },
         ["document_id", "path"],
     ),

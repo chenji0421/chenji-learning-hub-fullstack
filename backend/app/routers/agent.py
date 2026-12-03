@@ -13,13 +13,33 @@ from sqlalchemy.orm import Session
 from app import auth as auth_service
 from app.config import settings
 from app.database import get_db
-from app.models import LibraryFile, User, utcnow
-from app.schemas import AgentAskRequest, CategoryUpdate, EnqueueAllRequest, IngestSettingsUpdate
-from app.services import agent, budget, embeddings, indexing, ingest, llm
+from app.models import LibraryFile, LibraryFolder, User, utcnow
+from app.schemas import (
+    AgentAskRequest,
+    CategoryApplyRequest,
+    CategoryMergeRequest,
+    CategoryMoveRequest,
+    CategoryOptimizeRequest,
+    CategoryUpdate,
+    EnqueueAllRequest,
+    IngestSettingsUpdate,
+)
+from app.services import (
+    agent,
+    budget,
+    categories,
+    category_optimizer,
+    embeddings,
+    indexing,
+    ingest,
+    llm,
+)
 from app.kb_models import (
     AgentRun,
     AgentToolCall,
+    CategoryOperation,
     Document,
+    DocumentCategoryLink,
     DocumentChunk,
     DocumentRelation,
     IngestJob,
@@ -93,7 +113,7 @@ def agent_status(
         "job_counts": counts,
         "document_count": db.query(Document).count(),
         "chunk_count": db.query(DocumentChunk).count(),
-        "category_count": db.query(KnowledgeCategory).count(),
+        "category_count": len(categories.flat_tree_entries(db)),
         "knowledge_point_count": db.query(KnowledgePoint).count(),
         "relation_count": db.query(DocumentRelation).count(),
         "limits": {
@@ -539,21 +559,22 @@ def list_categories(
     db: Session = Depends(get_db),
     admin: User = Depends(auth_service.require_admin),
 ):
-    cats = db.query(KnowledgeCategory).order_by(KnowledgeCategory.id.asc()).all()
-    return [
-        {
-            "id": c.id,
-            "name": c.name,
-            "parent_id": c.parent_id,
-            "path": ingest.category_path_of(db, c.id),
-            "locked": c.locked,
-            "created_by": c.created_by,
-            "document_count": db.query(Document)
-            .filter(Document.category_id == c.id)
-            .count(),
-        }
-        for c in cats
-    ]
+    """扁平分类列表（保留旧接口；树结构见 /categories/tree）。"""
+    return categories.flat_tree_entries(db)
+
+
+@router.get("/categories/tree")
+def category_tree(
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    """可展开的多级分类树（含别名、直接/累计文档数）。"""
+    nodes = categories.tree(db)
+    return {
+        "count": categories.top_level_count(db),
+        "total": sum(1 for _ in categories.flat_tree_entries(db)),
+        "tree": nodes,
+    }
 
 
 @router.put("/categories/{category_id}")
@@ -574,7 +595,10 @@ def update_category(
             cat.created_by = "manual"
     if payload.description is not None:
         cat.description = payload.description[:500]
+    if payload.aliases is not None:
+        categories.set_aliases(cat, payload.aliases)
     try:
+        categories.mirror_folder(db, cat)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -582,9 +606,164 @@ def update_category(
     return {
         "id": cat.id,
         "name": cat.name,
-        "path": ingest.category_path_of(db, cat.id),
+        "path": categories.category_path_of(db, cat.id),
+        "aliases": categories.get_aliases(cat),
         "locked": cat.locked,
     }
+
+
+@router.put("/categories/{category_id}/move")
+def move_category(
+    category_id: int,
+    payload: CategoryMoveRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    """移动分类到新的父级（防环、深度限制；锁定分类不可移动）。"""
+    cat = db.get(KnowledgeCategory, category_id)
+    if cat is None:
+        raise HTTPException(status_code=404, detail="分类不存在")
+    if cat.locked:
+        raise HTTPException(status_code=400, detail="分类已锁定，请先解锁再移动")
+    ok, why = categories.can_move(db, category_id, payload.parent_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail=why)
+    cat.parent_id = payload.parent_id
+    categories.mirror_folder(db, cat)
+    db.commit()
+    return {
+        "id": cat.id,
+        "parent_id": cat.parent_id,
+        "path": categories.category_path_of(db, cat.id),
+    }
+
+
+@router.post("/categories/{category_id}/merge")
+def merge_category(
+    category_id: int,
+    payload: CategoryMergeRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    """把若干分类合并到目标分类（元数据层面，文件不移动；可撤销）。"""
+    target = db.get(KnowledgeCategory, category_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="目标分类不存在")
+    if target.locked:
+        raise HTTPException(status_code=400, detail="目标分类已锁定")
+    sources = [cid for cid in (payload.target_ids or []) if cid != category_id]
+    if not sources:
+        raise HTTPException(status_code=400, detail="请选择要合并的分类")
+    plan = category_optimizer.validate_plan(
+        db,
+        {
+            "source": "manual",
+            "summary": "手动合并分类",
+            "operations": [
+                {"type": "merge", "category_ids": sources, "target_id": category_id,
+                 "reason": "用户手动合并"}
+            ],
+        },
+    )
+    if not plan["operations"]:
+        raise HTTPException(
+            status_code=400,
+            detail="没有可合并的分类（可能已锁定或不存在）",
+        )
+    record = category_optimizer.apply_plan(db, plan, kind="manual_merge")
+    return {
+        "operation_id": record.id,
+        "applied": len(plan["operations"][0].get("items") or []),
+        "skipped": plan.get("skipped") or [],
+    }
+
+
+@router.get("/categories/operations")
+def list_category_operations(
+    limit: int = 20,
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    rows = (
+        db.query(CategoryOperation)
+        .order_by(CategoryOperation.id.desc())
+        .limit(max(1, min(100, limit)))
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "kind": r.kind,
+            "status": r.status,
+            "summary": r.summary,
+            "skipped_count": len(r.skipped or []),
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "reverted_at": r.reverted_at.isoformat() if r.reverted_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/categories/optimize/preview")
+def preview_optimize(
+    payload: CategoryOptimizeRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    """生成整理方案（不落库）。默认本地启发式，可选择 AI 深入分析（消耗额度）。"""
+    warning = ""
+    raw_plan = None
+    if payload.use_ai:
+        try:
+            raw_plan = category_optimizer.build_ai_plan(db)
+        except llm.LLMNotConfigured as exc:
+            warning = f"AI 未配置，已改用本地分析：{exc}"
+        except ingest.BudgetPaused as exc:
+            warning = f"{exc}；已改用本地分析"
+        except Exception as exc:  # 模型输出异常 / 上游失败 → 本地兜底
+            warning = f"AI 分析失败，已改用本地分析：{str(exc)[:200]}"
+    if raw_plan is None:
+        raw_plan = category_optimizer.build_local_plan(db)
+    plan = category_optimizer.validate_plan(db, raw_plan)
+    if warning:
+        plan["warning"] = warning
+    return plan
+
+
+@router.post("/categories/optimize/apply")
+def apply_optimize(
+    payload: CategoryApplyRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    """应用用户在预览中确认过的方案（应用前重新校验 id 与锁定状态）。"""
+    plan = category_optimizer.validate_plan(db, payload.plan or {})
+    if not plan["operations"]:
+        raise HTTPException(status_code=400, detail="方案中没有可执行的操作")
+    if payload.summary:
+        plan["summary"] = payload.summary[:500]
+    record = category_optimizer.apply_plan(db, plan, kind="optimize_apply")
+    return {
+        "operation_id": record.id,
+        "summary": record.summary,
+        "applied_operations": len(plan["operations"]),
+        "skipped": plan.get("skipped") or [],
+    }
+
+
+@router.post("/categories/operations/{operation_id}/undo")
+def undo_category_operation(
+    operation_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(auth_service.require_admin),
+):
+    try:
+        result = category_optimizer.undo_operation(db, operation_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return result
 
 
 @router.delete("/categories/{category_id}", status_code=204)
@@ -596,11 +775,20 @@ def delete_category(
     cat = db.get(KnowledgeCategory, category_id)
     if cat is None:
         raise HTTPException(status_code=404, detail="分类不存在")
-    if db.query(KnowledgeCategory).filter(KnowledgeCategory.parent_id == category_id).count():
+    if cat.locked:
+        raise HTTPException(status_code=400, detail="分类已锁定，请先解锁再删除")
+    if categories.descendants(db, category_id):
         raise HTTPException(status_code=400, detail="该分类下还有子分类，不能删除")
     db.query(Document).filter(Document.category_id == category_id).update(
         {Document.category_id: None}
     )
+    db.query(DocumentCategoryLink).filter(
+        DocumentCategoryLink.category_id == category_id
+    ).delete()
+    for folder in (
+        db.query(LibraryFolder).filter(LibraryFolder.category_id == category_id).all()
+    ):
+        folder.category_id = None
     db.delete(cat)
     db.commit()
 

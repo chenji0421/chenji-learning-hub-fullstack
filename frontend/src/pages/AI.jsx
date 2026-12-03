@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 import { Icon } from "../icons.jsx";
 import renderMarkdown from "../markdown.jsx";
+import CategoryTree from "../components/CategoryTree.jsx";
 
 // v1.8.0 知识 Agent：上传即自动整理，全库检索问答（不再要求手动选文件）。
 const JOB_LABEL = {
@@ -44,6 +45,15 @@ export default function AI({ user }) {
   const [jobs, setJobs] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [categoryTree, setCategoryTree] = useState([]);
+  const [catSelected, setCatSelected] = useState(null);
+  const [catDialog, setCatDialog] = useState(null);
+  const [catDialogTarget, setCatDialogTarget] = useState("");
+  const [catDialogBusy, setCatDialogBusy] = useState(false);
+  const [optimizeOpen, setOptimizeOpen] = useState(false);
+  const [optimizePlan, setOptimizePlan] = useState(null);
+  const [optimizeBusy, setOptimizeBusy] = useState(false);
+  const [operations, setOperations] = useState([]);
   const [lastMeta, setLastMeta] = useState(null);
   const [citationView, setCitationView] = useState(null);
   const [uploading, setUploading] = useState(null);
@@ -74,6 +84,12 @@ export default function AI({ user }) {
     api.agentJobs(null, 20).then((j) => setJobs(Array.isArray(j) ? j : [])).catch(() => {});
     api.agentDocuments(null, 8).then((d) => setDocuments(Array.isArray(d) ? d : [])).catch(() => {});
     api.agentCategories().then((c) => setCategories(Array.isArray(c) ? c : [])).catch(() => {});
+    api.agentCategoryTree()
+      .then((t) => setCategoryTree(Array.isArray(t?.tree) ? t.tree : []))
+      .catch(() => {});
+    api.agentCategoryOperations(6)
+      .then((rows) => setOperations(Array.isArray(rows) ? rows : []))
+      .catch(() => {});
   }, []);
   const refreshAll = useCallback(() => {
     loadStatus();
@@ -322,37 +338,143 @@ export default function AI({ user }) {
     }
   };
 
-  const toggleCategoryLock = async (cat) => {
-    try {
-      await api.agentUpdateCategory(cat.id, { locked: !cat.locked });
-      loadQueue();
-    } catch (e) {
-      setError(e.message);
-    }
-  };
-
-  const renameCategory = async (cat) => {
-    const name = window.prompt("重命名该分类（只改名称，不改归属）", cat.name || "");
-    if (!name || !name.trim() || name.trim() === cat.name) return;
-    try {
-      await api.agentUpdateCategory(cat.id, { name: name.trim() });
-      loadQueue();
-    } catch (e) {
-      setError(e.message);
-    }
-  };
-
-  const removeCategory = async (cat) => {
-    if (!window.confirm(`删除分类「${cat.path.join(" / ")}」？其中资料会变为未分类，原始文件与笔记不受影响。`)) {
+  const categoryAction = async (action, node) => {
+    setError("");
+    if (action === "rename") {
+      const name = window.prompt("重命名该分类（只改名称，不改归属）", node.name || "");
+      if (!name || !name.trim() || name.trim() === node.name) return;
+      try {
+        await api.agentUpdateCategory(node.id, { name: name.trim() });
+        loadQueue();
+      } catch (e) {
+        setError(e.message);
+      }
       return;
     }
+    if (action === "lock") {
+      try {
+        await api.agentUpdateCategory(node.id, { locked: !node.locked });
+        loadQueue();
+      } catch (e) {
+        setError(e.message);
+      }
+      return;
+    }
+    if (action === "delete") {
+      if (
+        !window.confirm(
+          `删除分类「${node.path?.join(" / ") || node.name}」？其中资料会变为未分类，原始文件与知识笔记不受影响。`
+        )
+      ) {
+        return;
+      }
+      try {
+        await api.agentDeleteCategory(node.id);
+        if (catSelected?.id === node.id) setCatSelected(null);
+        loadQueue();
+      } catch (e) {
+        setError(e.message);
+      }
+      return;
+    }
+    if (action === "move" || action === "merge") {
+      setCatDialogTarget("");
+      setCatDialog({ mode: action, cat: node });
+    }
+  };
+
+  const submitCatDialog = async () => {
+    if (!catDialog) return;
+    setCatDialogBusy(true);
+    setError("");
     try {
-      await api.agentDeleteCategory(cat.id);
+      if (catDialog.mode === "move") {
+        const parentId = catDialogTarget === "" ? null : Number(catDialogTarget);
+        await api.agentMoveCategory(catDialog.cat.id, parentId);
+        setNotice(
+          parentId === null
+            ? `已把「${catDialog.cat.name}」移到顶层。`
+            : `已移动「${catDialog.cat.name}」。`
+        );
+      } else {
+        if (catDialogTarget === "") return;
+        await api.agentMergeCategory(Number(catDialogTarget), [catDialog.cat.id]);
+        setNotice(
+          `已把「${catDialog.cat.name}」合并到目标分类（可在整理记录中撤销）。`
+        );
+      }
+      setCatDialog(null);
       loadQueue();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setCatDialogBusy(false);
+    }
+  };
+
+  const runOptimize = async (useAi) => {
+    setOptimizeBusy(true);
+    setError("");
+    try {
+      const plan = await api.agentOptimizePreview(useAi);
+      setOptimizePlan(plan);
+    } catch (e) {
+      setError(e.message || "生成整理方案失败");
+    } finally {
+      setOptimizeBusy(false);
+    }
+  };
+
+  const applyOptimize = async () => {
+    if (!optimizePlan) return;
+    setOptimizeBusy(true);
+    setError("");
+    try {
+      const r = await api.agentOptimizeApply(optimizePlan, optimizePlan.summary || "");
+      setNotice(
+        `已应用 ${r.applied_operations} 项分类调整，可在「最近整理记录」中撤销。`
+      );
+      setOptimizePlan(null);
+      setOptimizeOpen(false);
+      refreshAll();
+    } catch (e) {
+      setError(e.message || "应用整理方案失败");
+    } finally {
+      setOptimizeBusy(false);
+    }
+  };
+
+  const undoOperation = async (op) => {
+    if (!window.confirm("撤销这次分类整理？目录将恢复到整理前的状态（不改动原始文件）。")) {
+      return;
+    }
+    setError("");
+    try {
+      await api.agentUndoCategoryOperation(op.id);
+      setNotice("已撤销该次分类整理。");
+      refreshAll();
     } catch (e) {
       setError(e.message);
     }
   };
+
+  // 移动/合并目标下拉：排除自身与自身后代，避免形成环
+  const descendantIds = (node) => {
+    const ids = new Set();
+    const walk = (n) => {
+      ids.add(n.id);
+      (n.children || []).forEach(walk);
+    };
+    walk(node);
+    return ids;
+  };
+  const catTargetOptions = catDialog
+    ? categories.filter(
+        (c) =>
+          !descendantIds(catDialog.cat).has(c.id) &&
+          (catDialog.mode === "merge" || c.id !== catDialog.cat.id)
+      )
+    : [];
 
   const reprocessDoc = async (doc) => {
     if (!doc.library_file_id) return;
@@ -603,45 +725,68 @@ export default function AI({ user }) {
           )}
         </section>
 
+        <section className="agent-panel cat-panel">
+          <div className="agent-panel-head">
+            <h2>知识分类</h2>
+            <div className="agent-panel-actions">
+              <span className="muted cat-total">{categories.length} 个分类</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setOptimizePlan(null);
+                  setOptimizeOpen(true);
+                }}
+              >
+                优化知识分类
+              </button>
+            </div>
+          </div>
+          {catSelected?.path?.length > 0 && (
+            <div className="cat-breadcrumb" title="当前分类路径">
+              {catSelected.path.map((p, i) => (
+                <span key={i}>
+                  {i > 0 && <em>/</em>}
+                  {p}
+                </span>
+              ))}
+            </div>
+          )}
+          <CategoryTree
+            nodes={categoryTree}
+            selectedId={catSelected?.id || null}
+            onSelect={(node) => setCatSelected(node)}
+            onAction={categoryAction}
+            emptyText="还没有自动分类。上传资料并开启自动整理后会在这里生长出知识树。"
+          />
+          {operations.length > 0 && (
+            <details className="cat-ops">
+              <summary>最近整理记录（{operations.length}）</summary>
+              <ul>
+                {operations.map((op) => (
+                  <li key={op.id}>
+                    <span className={`cat-op-status ${op.status}`}>
+                      {op.status === "reverted" ? "已撤销" : "已应用"}
+                    </span>
+                    <span className="cat-op-summary">{op.summary || op.kind}</span>
+                    <span className="muted">
+                      {op.created_at ? new Date(op.created_at).toLocaleString() : ""}
+                    </span>
+                    {op.status !== "reverted" && (
+                      <button type="button" className="btn btn-sm" onClick={() => undoOperation(op)}>
+                        撤销
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+
         <section className="agent-panel">
           <div className="agent-panel-head">
             <h2>最近整理</h2>
-            {categories.length > 0 && (
-              <details className="agent-categories">
-                <summary>分类（{categories.length}）</summary>
-                <div className="agent-cat-list">
-                  {categories.map((c) => (
-                    <span className={`tag${c.locked ? " tag-locked" : ""}`} key={c.id}>
-                      <button
-                        type="button"
-                        className="linklike"
-                        onClick={() => toggleCategoryLock(c)}
-                        title={c.locked ? "已锁定（点击解锁）" : "点击锁定，阻止自动重分类"}
-                      >
-                        {c.path.join(" / ")} · {c.document_count}
-                        {c.locked ? " 🔒" : ""}
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="重命名分类"
-                        onClick={() => renameCategory(c)}
-                      >
-                        <Icon name="edit" size={11} />
-                      </button>
-                      <button
-                        type="button"
-                        className="tag-x"
-                        title="删除分类（资料变为未分类）"
-                        onClick={() => removeCategory(c)}
-                      >
-                        <Icon name="close" size={11} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              </details>
-            )}
           </div>
           {documents.length === 0 ? (
             <p className="empty-inline">还没有已整理的资料。</p>
@@ -865,6 +1010,234 @@ export default function AI({ user }) {
           </div>
         </section>
       </div>
+
+      {optimizeOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !optimizeBusy && setOptimizeOpen(false)}
+        >
+          <div className="modal cat-optimize-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>优化知识分类</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="关闭"
+                onClick={() => !optimizeBusy && setOptimizeOpen(false)}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+            {!optimizePlan ? (
+              <div className="cat-optimize-intro">
+                <p>
+                  Agent 会检查现有分类树，找出重复 / 近义分类、错误的平级关系与可合并目录，
+                  先生成<strong>整理方案</strong>给你预览；确认后才会调整，且可一键撤销。
+                </p>
+                <p className="muted">
+                  只调整分类元数据与关联，不移动或删除任何原始文件、知识笔记与索引。
+                  锁定的人工分类不会被动到。
+                </p>
+                <div className="cat-optimize-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={optimizeBusy}
+                    onClick={() => runOptimize(false)}
+                  >
+                    本地分析（不耗额度）
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={optimizeBusy || !configured}
+                    onClick={() => runOptimize(true)}
+                  >
+                    AI 深入分析（消耗少量额度）
+                  </button>
+                </div>
+                {optimizeBusy && <p className="muted">正在分析分类结构…</p>}
+              </div>
+            ) : (
+              <div className="cat-optimize-plan">
+                <p className="cat-plan-summary">{optimizePlan.summary}</p>
+                {optimizePlan.warning && (
+                  <p className="notice notice-muted">{optimizePlan.warning}</p>
+                )}
+                {optimizePlan.usage?.tokens ? (
+                  <p className="muted">
+                    本次分析约 {optimizePlan.usage.tokens} tokens · 估算 $
+                    {Number(optimizePlan.usage.estimated_cost || 0).toFixed(5)}
+                  </p>
+                ) : null}
+                {optimizePlan.operations.length === 0 ? (
+                  <p className="empty-inline">没有需要调整的分类，当前结构已经比较清晰。</p>
+                ) : (
+                  <ul className="cat-plan-ops">
+                    {optimizePlan.operations.map((op, i) => {
+                      const label = {
+                        move: "移动",
+                        merge: "合并",
+                        rename: "重命名",
+                        create_parent: "建立父分类",
+                      }[op.type] || op.type;
+                      const items = op.items || [
+                        {
+                          before_path: op.before_path,
+                          after_path: op.after_path,
+                          document_count: op.document_count,
+                        },
+                      ];
+                      return (
+                        <li key={i}>
+                          <div className="cat-plan-op-head">
+                            <span className={`cat-op-tag cat-op-${op.type}`}>{label}</span>
+                            <span className="muted">
+                              {op.document_count ?? 0} 份资料
+                            </span>
+                          </div>
+                          {items.map((it, j) => (
+                            <div key={j}>
+                              <div className="cat-plan-path">
+                                <span>{(it.before_path || []).join(" / ")}</span>
+                                <span className="cat-plan-arrow">→</span>
+                                <span className="cat-plan-after">
+                                  {(it.after_path || []).join(" / ")}
+                                </span>
+                              </div>
+                              {it.low_confidence && (
+                                <div className="cat-plan-warn">
+                                  ⚠ 名称后缀相近，未必是同一分类（可能是上下位或相关），
+                                  请结合资料内容确认
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          {op.reason && <div className="cat-plan-reason">{op.reason}</div>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                {optimizePlan.review?.length > 0 && (
+                  <details className="cat-plan-skipped cat-plan-review">
+                    <summary>
+                      {optimizePlan.review.length} 项低置信度候选（未自动纳入方案，需人工判断）
+                    </summary>
+                    <ul>
+                      {optimizePlan.review.map((r, i) => (
+                        <li key={i}>
+                          <strong>
+                            {r.type === "merge_candidate"
+                              ? "可能近义"
+                              : "可能可建父级"}
+                          </strong>
+                          {(r.before_paths || []).map((p, k) => (
+                            <div className="cat-plan-path" key={k}>
+                              {(p || []).join(" / ")}
+                            </div>
+                          ))}
+                          {r.name && <div>建议父级：{r.name}</div>}
+                          <div className="cat-plan-reason">{r.reason}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {optimizePlan.skipped?.length > 0 && (
+                  <details className="cat-plan-skipped">
+                    <summary>{optimizePlan.skipped.length} 项因锁定等原因未纳入</summary>
+                    <ul>
+                      {optimizePlan.skipped.map((s, i) => (
+                        <li key={i}>
+                          {s.type}: {s.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <div className="cat-optimize-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={optimizeBusy}
+                    onClick={() => setOptimizePlan(null)}
+                  >
+                    重新分析
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={optimizeBusy || !optimizePlan.can_apply}
+                    onClick={applyOptimize}
+                  >
+                    {optimizePlan.can_apply ? "确认并应用" : "没有可执行项"}
+                  </button>
+                </div>
+              </div>
+            )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {catDialog && (
+        <div className="modal-backdrop" onClick={() => !catDialogBusy && setCatDialog(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                {catDialog.mode === "move" ? "移动分类" : "合并分类"}：
+                {catDialog.cat.path?.join(" / ")}
+              </h3>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="关闭"
+                onClick={() => !catDialogBusy && setCatDialog(null)}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+            <label className="he-field">
+              <span>{catDialog.mode === "move" ? "移到哪个分类下" : "合并到哪个分类"}</span>
+              <select
+                value={catDialogTarget}
+                onChange={(e) => setCatDialogTarget(e.target.value)}
+              >
+                <option value="">
+                  {catDialog.mode === "move" ? "顶层（移到最外层）" : "请选择目标分类"}
+                </option>
+                {catTargetOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.path.join(" / ")}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="muted">
+              {catDialog.mode === "move"
+                ? "只调整分类层级，不移动资料文件；锁定分类需先解锁。"
+                : "源分类下的资料与子分类会归入目标分类，原分类名称会记为别名；可在整理记录中撤销。"}
+            </p>
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn" onClick={() => setCatDialog(null)} disabled={catDialogBusy}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={submitCatDialog}
+                disabled={catDialogBusy || (catDialog.mode === "merge" && !catDialogTarget)}
+              >
+                确认
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

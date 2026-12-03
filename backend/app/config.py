@@ -157,10 +157,12 @@ class Settings(BaseSettings):
     # 避免在 1.6GB 小内存服务器上因加载模型触发 OOM。
     ai_embedding_min_free_mb: int = 350
     # 模型加载后的预估占用与安全余量：实际门槛 = max(min_free, 预估 + 余量)。
-    # 只有 350MB 一个数字不足以防止「API 与 Worker 各加载一份」的叠加风险；
+    # 只有单个数字不足以防止「API 与 Worker 各加载一份」的叠加风险；
     # 真正的单实例由 resource_gate 的跨进程文件锁保证。
-    ai_embedding_estimated_mb: int = 260
-    ai_embedding_safety_mb: int = 120
+    # 生产实测（2026-12-03，bge-small-zh-v1.5 / threads=1）：进程 RSS 由
+    # 约 60MB 增到 165MB，即模型本身约 +105MB；取 160MB 作保守预估。
+    ai_embedding_estimated_mb: int = 160
+    ai_embedding_safety_mb: int = 80
     # 用完立即卸载模型并释放闸门（服务器默认开启）。查询时会重新加载，
     # 换来的是「任何时刻只有一个进程持有模型」，对 1.6GB 机器是必要取舍。
     ai_embedding_unload_after_use: bool = True

@@ -106,10 +106,13 @@ def main() -> int:
         fts_hits = indexing.search_chunks(db, query, limit=2)
         print("fts_hits_for_same_query:", len(fts_hits))
 
+        # 维度直接从已写入的向量读取，避免为了报告维度再多加载一次模型
+        emb_row = next(iter(db.query(kb.DocumentEmbedding).all()), None)
+        dim = int(emb_row.dim) if emb_row is not None else int(status.get("expected_dim") or 0)
         print("RESULT:", json.dumps({
             "model": status.get("model"),
             "version": status.get("version"),
-            "dim": len(embeddings.embed_texts(["维度探测"])[0]),
+            "dim": dim,
             "top_score": round(top["score"], 4),
             "second_score": round(second, 4),
             "rss_before_mb": round(before, 1),

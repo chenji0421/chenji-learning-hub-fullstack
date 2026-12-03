@@ -60,6 +60,8 @@ jobs:
                   for t in ['knowledge_categories', 'documents', 'library_folders']}
           print('columns=', json.dumps(cols, ensure_ascii=False, sort_keys=True))
           print('backfill_links=', one("SELECT COUNT(*) FROM document_category_links WHERE source='backfill'"))
+          print('links_digits=', ' '.join(str(one('SELECT COUNT(*) FROM document_category_links'))))
+          print('backfill_digits=', ' '.join(str(one("SELECT COUNT(*) FROM document_category_links WHERE source='backfill'"))))
           PY
           echo "=== BACKUP COUNTS ==="
           for d in daily pre-deploy manual; do printf "%s: " "$d"; ls -1 /opt/chenji-backups/$d/*.json 2>/dev/null | wc -l; done

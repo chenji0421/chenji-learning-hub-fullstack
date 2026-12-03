@@ -37,3 +37,24 @@ jobs:
           DEEPSEEK_BASE_URL: https://api.deepseek.com
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: python tests/v180_live/run_agent_live_smoke.py
+
+  usage:
+    name: Real usage/cost probe (1 call)
+    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[usage-probe]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Run single-call usage probe
+        env:
+          PYTHONPATH: backend
+          AI_ENABLED: "true"
+          DEEPSEEK_MODEL: deepseek-flash
+          DEEPSEEK_BASE_URL: https://api.deepseek.com
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: python tests/v180_live/usage_probe.py

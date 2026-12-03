@@ -70,7 +70,7 @@ SQLite 已开启 WAL + busy_timeout，API 进程与 Worker 可同时读写同一
 | XLSX | openpyxl，逐表逐行，记录工作表与行号 |
 | Markdown / TXT | 直接读取 |
 | EPUB | 内置解析 XHTML，记录章节文件 |
-| 图片 / 扫描型 PDF | **默认不 OCR**（服务器未安装 tesseract）：明确标记「无法提取文字」，不臆测内容 |
+| 图片 / 扫描型 PDF | **本地 OCR**（镜像内置 tesseract 简体中文 + 英文）：逐页识别并保留页码；失败页与超限页明确标记，不臆测内容 |
 | 旧版 .doc/.ppt/.xls、压缩包 | 仅安全存储，标记不可全文索引 |
 
 解析保护：文件大小、页数、字符数、解压体积（防 zip 炸弹）与执行时间均有限制；
@@ -80,9 +80,13 @@ SQLite 已开启 WAL + busy_timeout，API 进程与 Worker 可同时读写同一
 
 - **全文检索**：SQLite FTS5 + 中文逐字归一（「知识库」入库为「知 识 库」，查询按连续短语匹配），
   支持短词与连续短语；FTS 不可用时回退 LIKE 子串。
-- **语义向量**：可选本地 fastembed（默认关闭）。未安装 / 未启用时，界面会如实显示
-  「未启用」，检索改用**全文 + AI 查询扩展**，**不会伪造向量索引**。
-  需要语义检索时：安装 `fastembed`，设置 `AI_EMBEDDING_PROVIDER=fastembed` 后重新整理资料。
+- **语义向量**：镜像内置 fastembed，默认模型 `BAAI/bge-small-zh-v1.5`（512 维），
+  部署时 `AI_EMBEDDING_PROVIDER=fastembed` 即启用（compose 默认值）。加载前会检查
+  `AI_EMBEDDING_MIN_FREE_MB`（默认 350MB）；内存不足、模型下载失败或不兼容时，
+  界面如实显示「不可用 + 回退全文检索」，**不会伪造向量索引**，5 分钟后可重试。
+  服务器无法直连 HuggingFace 时设置 `HF_ENDPOINT=https://hf-mirror.com`；
+  模型变更后可在 Agent 页点「重建语义索引」（只补缺失当前模型向量的文档）。
+  实测：模型加载 RSS 约 +226MB，1 线程推理。
 - **AI 查询扩展**：Agent 检索时会让模型生成同义 / 相关词补充检索，提高不含原文关键词的问题命中率。
 
 ## 六、Agent 工具与安全
@@ -110,8 +114,10 @@ Agent 可调用 10 个后端真实执行的工具：`search_knowledge`、`search
   manifest 记录 `schema_version` 与按版本生成的必备表清单。
 - 新增表全部是追加表，不修改、不删除旧表与旧数据。
 - 资料文件仍存放在 `DATA_DIR/uploads/library/`，随 L1/L2 备份与上传归档一起保存。
-- 恢复后：文档分块与 FTS 索引随数据库一起恢复；若启用了本地语义向量，需要在 Worker 中重新整理资料以重建向量
-  （向量是可重建的派生产物）。恢复不会重复扣费或重复生成笔记。
+- 恢复后：文档分块、FTS 索引与向量随数据库一起恢复；若向量模型版本变化，可在 Agent 页点「重建语义索引」
+  （只补缺失当前模型向量的文档，不重复生成笔记）。OCR 结果即解析后的全文与分块，随数据库一起恢复。
+- v1.8.0 启动时会对现有 SQLite 库执行 `PRAGMA journal_mode=WAL` 与 `busy_timeout`；
+  备份脚本使用 SQLite 官方在线备份 API，WAL 模式下仍生成一致快照。
 
 隔离演练：`python -m unittest tests.v180.test_v180_restore -v`（临时目录，不碰生产）。
 
@@ -119,6 +125,6 @@ Agent 可调用 10 个后端真实执行的工具：`search_knowledge`、`search
 
 - **上传后一直「排队中」**：确认 worker 容器在运行；本地需 `python -m app.worker`。
 - **任务「已暂停」**：看错误信息——AI 未配置 / 预算用尽 / 上游限流。处理后在队列点「重试」。
-- **PDF 没被索引**：可能是扫描件（无文字层），默认未启用 OCR，界面会标记原因。
+- **PDF 没被索引**：扫描件会走本地 OCR；若仍失败，界面会明确标记「OCR 未识别 / 超页数上限 / 未安装 OCR 组件」，不会伪造内容。
 - **想换模型**：设置 `DEEPSEEK_MODEL=deepseek-v4-pro`（更强更贵），重启后端与 worker。
 - **想关闭自动整理**：Agent 页面关闭开关；已入队任务可单独暂停或取消。

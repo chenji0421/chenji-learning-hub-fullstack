@@ -68,8 +68,8 @@ import uuid
 from datetime import timedelta
 
 from app.database import SessionLocal
-from app.models import LibraryFile, utcnow
-from app.kb_models import IngestJob, Document, KnowledgeNote
+from app.models import KnowledgeNote, LibraryFile, utcnow
+from app.kb_models import IngestJob, Document
 from app.services import ingest
 from app.config import LIBRARY_UPLOAD_DIR
 
@@ -79,7 +79,11 @@ if MODE in ("new", "stale"):
     LIBRARY_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     name = "docker_" + uuid.uuid4().hex[:8] + ".md"
     path = LIBRARY_UPLOAD_DIR / (uuid.uuid4().hex + "_" + name)
-    path.write_text("Docker Worker 联调资料：持久化队列与重启恢复验证。", encoding="utf-8")
+    # 内容必须唯一：否则 SHA256 去重会让第二份资料不生成新文档（那是正确行为）。
+    path.write_text(
+        f"Docker Worker 联调资料（{MODE} {uuid.uuid4().hex}）：持久化队列与重启恢复验证。",
+        encoding="utf-8",
+    )
     rec = LibraryFile(original_name=name, stored_name=path.name, kind="file",
                       ext="md", mime_type="text/markdown", size=path.stat().st_size,
                       storage_path=str(path))
@@ -124,7 +128,13 @@ def main() -> int:
         return 0
     cleanup()
     try:
-        docker("build", "-t", IMAGE, "-f", "deploy/backend.Dockerfile", ".")
+        # GitHub 海外 runner 访问阿里云镜像可能极慢；CI 明确改用 PyPI。
+        docker(
+            "build", "-t", IMAGE, "-f", "deploy/backend.Dockerfile",
+            "--build-arg", "PIP_INDEX_URL=https://pypi.org/simple",
+            "--build-arg", "PIP_TRUSTED_HOST=pypi.org",
+            ".",
+        )
         docker("network", "create", NET)
         docker("volume", "create", VOL)
 

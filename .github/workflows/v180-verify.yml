@@ -55,8 +55,11 @@ jobs:
           tail -40 /opt/chenji-backups/logs/backup.log 2>/dev/null || echo "backup log not readable by deploy user"
           echo "=== BACKUP VERIFY ==="
           bash /opt/chenji-learning-hub/scripts/backup-system.sh verify-latest --subdir daily 2>&1 | tail -20 || true
-          echo "=== SQLITE JOURNAL MODE ==="
-          docker exec chenji_hub_backend python -c "import sqlite3;print(sqlite3.connect('/app/data/chenji_hub.db').execute('PRAGMA journal_mode').fetchone())" 2>/dev/null || true
+          echo "=== SQLITE JOURNAL MODE / FILES ==="
+          docker exec chenji_hub_backend python -c "import sqlite3; c=sqlite3.connect('/app/data/chenji_hub.db'); print('journal_mode=', c.execute('PRAGMA journal_mode').fetchone()[0]); print('integrity=', c.execute('PRAGMA integrity_check').fetchone()[0])" 2>&1 || echo "journal-mode-check-failed"
+          docker exec chenji_hub_backend sh -lc 'ls -l /app/data/*.db* 2>/dev/null || true' 2>&1 || true
+          echo "=== BACKUP COUNTS ==="
+          for d in daily pre-deploy manual; do printf "%s: " "$d"; ls -1 /opt/chenji-backups/$d/*.json 2>/dev/null | wc -l; done
           echo "=== END ==="
           REMOTE
 
@@ -81,6 +84,8 @@ jobs:
         working-directory: backend
         run: python -m compileall app && python -c "import app.main"
       - name: Full backend regression (Linux, includes POSIX + real OCR test)
+        env:
+          INGEST_OCR_ENABLED: "true"
         run: python -m unittest discover -s tests -t . -v
       - uses: actions/setup-node@v4
         with:
@@ -106,7 +111,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng poppler-utils fonts-noto-cjk
-          pip install -r backend/requirements.txt reportlab
+          # 只装解析链路需要的轻量依赖，避免在 CI 拉取 fastembed / onnxruntime
+          pip install --no-cache-dir --prefer-binary \
+            pydantic pydantic-settings python-dotenv \
+            python-docx python-pptx openpyxl pypdf \
+            Pillow pytesseract pdf2image reportlab
       - name: Run OCR probe
         run: python tests/v180_live/ocr_probe.py
 
@@ -131,7 +140,7 @@ jobs:
 
   docker:
     name: Docker backend + worker probe
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify]') || contains(github.event.head_commit.message, '[docker]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

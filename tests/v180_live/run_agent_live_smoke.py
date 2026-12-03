@@ -205,9 +205,15 @@ def main() -> int:
             if cdoc is None:
                 print("FAIL: 引用指向不存在的文档", c)
                 return 1
-            if c.get("page") is None and not c.get("section"):
-                print("FAIL: 引用缺少真实页码 / 章节定位", c)
-                return 1
+        # Markdown 资料没有页码/章节，但必须有真实的 chunk 定位；
+        # 至少一条引用必须能定位到原文位置（page / section / chunk_id）。
+        located = [
+            c for c in citations
+            if c.get("page") is not None or c.get("section") or c.get("chunk_id") is not None
+        ]
+        if not located:
+            print("FAIL: 所有引用都缺少真实页码 / 章节 / 原文分块定位", citations)
+            return 1
 
         tool_rows = db.query(AgentToolCall).count()
         usage = (

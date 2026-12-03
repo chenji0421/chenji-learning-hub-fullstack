@@ -219,7 +219,7 @@ def _collect_citations(result: dict, acc: dict, default_doc: dict | None = None)
     for item in result.get("documents") or []:
         if isinstance(item, dict):
             add(item.get("document_id"), item.get("document_title") or item.get("title"),
-                item.get("best_page"), item.get("best_section"), None)
+                item.get("best_page"), item.get("best_section"), item.get("chunk_id"))
     for item in result.get("related") or []:
         if isinstance(item, dict):
             add(item.get("document_id"), item.get("title"), None, None, None)

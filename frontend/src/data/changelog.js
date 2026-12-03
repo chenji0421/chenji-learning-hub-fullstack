@@ -25,7 +25,7 @@ export const changelog = [
       "宿主机 nginx 为本站 vhost 增加 client_max_body_size 64m（与容器内 64m、后端 50MB 上限一致），不再拦截大 PDF / 图片",
       "知识 Agent 上传区支持 Ctrl+V 粘贴剪贴板截图（PNG / JPEG / WebP），无需先保存文件，自动进入解析 / OCR / 分类 / 索引流程",
       "上传被 nginx 拒绝（如 413）时显示「文件过大 + 上限说明」等中文提示，不再只显示“请求失败（413）”",
-      "真实浏览器回归：1.3MB PDF、PNG、WebP 上传，剪贴板截图粘贴，以及 413 错误提示均通过",
+      "真实浏览器回归：1.3MB PDF、PNG、JPEG、WebP 上传，剪贴板截图粘贴，以及 413 错误提示均通过",
       "新增只读优先的宿主机 nginx 检查工具与手动工作流：备份 → 修改 → nginx -t 失败自动回滚 → reload → 2MB 探测",
       "修复 v1.8.0 生产库切到 WAL 后，备份校验在只读挂载下报 unable to open database file；改为只读 + immutable 打开，WAL / delete 模式都兼容",
       "修复 cron 等价主动备份在部分环境下误报「未知模式：scheduled」；改用 shell case 校验，不再依赖外部 grep",

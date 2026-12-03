@@ -202,13 +202,15 @@ def make_upload_samples(tmp: Path):
     draw.text((80, 180), "OCR sample: Arduino sensor pinout", fill=(20, 20, 20))
     png = tmp / "e2e-shot.png"
     img.save(png)
+    jpg = tmp / "e2e-shot.jpg"
+    img.save(jpg, "JPEG", quality=90)
 
     webp = tmp / "e2e-shot.webp"
     try:
         img.save(webp, "WEBP")
     except Exception:
         webp = None
-    return pdf, png, webp
+    return pdf, png, webp, jpg
 
 
 def main() -> int:
@@ -312,9 +314,9 @@ def main() -> int:
             assert "自动整理" in ai_text
 
             # 真实上传：>1MB PDF + PNG + WebP（走页面隐藏 input，等同点击选择文件）
-            pdf, png, webp = make_upload_samples(TMP)
+            pdf, png, webp, jpg = make_upload_samples(TMP)
             assert pdf.stat().st_size > 1_000_000, f"测试 PDF 未超过 1MB：{pdf.stat().st_size}"
-            agent_files = [pdf, png] + ([webp] if webp else [])
+            agent_files = [pdf, png, jpg] + ([webp] if webp else [])
             page.locator(".ai-page input[type=file]").first.set_input_files(
                 [str(p) for p in agent_files]
             )

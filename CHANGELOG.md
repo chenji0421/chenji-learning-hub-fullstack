@@ -17,7 +17,7 @@
 - 修复「cron 等价主动备份」在部分环境下误报 `未知模式：scheduled`（改为 shell `case` 校验，不依赖外部 `grep`）
 
 ### 验证
-- 真实浏览器（Edge / Chromium）：1.3MB PDF、PNG、WebP 上传成功；剪贴板截图粘贴成功；413 拦截显示中文提示
+- 真实浏览器（Edge / Chromium）：1.3MB PDF、PNG、JPEG、WebP 上传成功；剪贴板截图粘贴成功；413 拦截显示中文提示
 - 后端全量回归：Windows `119 tests OK (skipped=8)`；CI Linux 将执行全部 POSIX 用例
 - 上传链路保持不变：扩展名白名单、文件头嗅探、路径隔离、50MB/5GB 容量限制、备份与费用控制均未放宽
 

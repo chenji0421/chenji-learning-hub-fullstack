@@ -114,13 +114,14 @@ jobs:
           echo "=== BEFORE ==="
           docker inspect --format 'OOMKilled={{.State.OOMKilled}}' chenji_hub_backend || true
           docker exec chenji_hub_backend sh -lc 'echo cgroup.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null); echo cgroup.current=$(cat /sys/fs/cgroup/memory.current 2>/dev/null); cat /sys/fs/cgroup/memory.events 2>/dev/null' || true
-          for i in $(seq 1 10); do
+          for i in $(seq 1 16); do
             echo "=== BATCH $i ==="
-            # 每进程 5 份、进程内只加载一次模型；文本已按 16 条小批编码，
-            # 避免单批张量峰值触顶。进程退出后内存完全释放。
+            # 每进程只处理 1 份：长文档编码后分配器会保留一部分堆，同进程内
+            # 继续处理会被内存闸门判为不足（unavailable）。新进程满血开始、
+            # 退出即完全释放，最稳。
             docker exec -w /app/backend -e PYTHONPATH=/app/backend \
               -e AI_EMBEDDING_UNLOAD_AFTER_USE=false \
-              chenji_hub_backend python scripts/ops_backfill_embeddings.py --batch 5
+              chenji_hub_backend python scripts/ops_backfill_embeddings.py --batch 1
             rc=$?
             echo "batch_rc=$rc"
             [ $rc -eq 2 ] && break

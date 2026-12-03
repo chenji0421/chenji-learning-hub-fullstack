@@ -136,6 +136,41 @@ jobs:
           docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}' 2>/dev/null || true
           REMOTE
 
+  vector-diag:
+    name: Vector backfill diagnostic (read-only + one tiny embed)
+    if: contains(github.event.head_commit.message, '[vector-diag]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Configure SSH
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/chenji_deploy_key
+          chmod 600 ~/.ssh/chenji_deploy_key
+          ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+      - name: Inspect stale docs and try a tiny embed
+        run: |
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+            -i ~/.ssh/chenji_deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s" <<'REMOTE'
+          set +e
+          echo "=== MEM BEFORE ==="
+          docker exec chenji_hub_backend sh -lc 'cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current; cat /sys/fs/cgroup/memory.events'
+          echo "=== STALE DOC META ==="
+          docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python -c "from app.database import SessionLocal; from app.kb_models import Document, DocumentChunk; from app.services import embeddings, access; db=SessionLocal(); exc={did for (did,) in db.query(Document.id).all() if not access.document_ai_allowed(db, db.get(Document, did))}; stale=embeddings.stale_document_ids(db, limit=1000, skip_ids=exc); print('stale', len(stale), 'excluded', len(exc)); [print('doc', did, repr(db.get(Document, did).title)[:50], 'chunks', db.query(DocumentChunk).filter(DocumentChunk.document_id == did).count()) for did in stale[:8]]; print(embeddings.status()); db.close()"
+          echo "=== TINY EMBED ==="
+          docker exec -w /app/backend -e PYTHONPATH=/app/backend chenji_hub_backend python -c "from app.services import embeddings; print('EMBED_OK dim', len(embeddings.embed_texts(['测试'])[0]))"
+          echo "rc=$?"
+          echo "=== MEM AFTER ==="
+          docker exec chenji_hub_backend sh -lc 'cat /sys/fs/cgroup/memory.current; cat /sys/fs/cgroup/memory.events'
+          REMOTE
+
   semantic-probe:
     name: Semantic retrieval probe (virtual data)
     if: contains(github.event.head_commit.message, '[semantic-probe]')

@@ -79,7 +79,8 @@ class EmbeddingMemoryGuardTest(unittest.TestCase):
         def fake_read(path):
             return values.get(path)
 
-        with mock.patch.object(embeddings, "_read_int", side_effect=fake_read):
+        with mock.patch.object(embeddings, "_read_int", side_effect=fake_read), \
+             mock.patch.object(embeddings, "_cgroup_reclaimable_mb", return_value=0):
             self.assertEqual(embeddings._cgroup_available_mb(), 412)
 
     def test_cgroup_reclaimable_cache_not_counted_as_used(self):

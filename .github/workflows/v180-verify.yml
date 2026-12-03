@@ -5,7 +5,7 @@ name: v180 Verify (isolated)
 # 只做验证：服务器只读探测、全量回归、真实 OCR / 向量 / Docker / 浏览器 E2E。
 on:
   push:
-    branches: [v180-verify, v180-verify-1203, v191-ops-1204]
+    branches: [v180-verify, v180-verify-1203, v191-ops-1204, v191-ops2-1204]
   workflow_dispatch:
     inputs:
       load_model:

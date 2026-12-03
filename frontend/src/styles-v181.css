@@ -141,3 +141,32 @@ body.theme-dark .cat-plan-warn {
 .cat-plan-review summary { color: #8a5a00; }
 body.theme-dark .cat-plan-review summary { color: #f6c472; }
 .cat-plan-review li { margin-bottom: 8px; }
+
+/* AI 额度设置表单（知识 Agent 页面，管理员） */
+.ai-quota-form {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.ai-quota-form label {
+  display: grid;
+  gap: 4px;
+  font-size: .74rem;
+  color: var(--text-secondary);
+}
+.ai-quota-form input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.ai-quota-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}

@@ -102,5 +102,60 @@ class EmbeddingMemoryGuardTest(unittest.TestCase):
                     embeddings.embed_texts(["无法拿到闸门"])
 
 
+class EmbeddingIntegrityTest(unittest.TestCase):
+    """加载模型时用探测文本校验维度，防止模型文件损坏 / 版本错误静默入索引。"""
+
+    def setUp(self):
+        import types
+        import sys
+
+        self._old = {
+            "provider": settings.ai_embedding_provider,
+            "expected": settings.ai_embedding_expected_dim,
+        }
+        settings.ai_embedding_provider = "fastembed"
+        settings.ai_embedding_expected_dim = 512
+        embeddings._model = None
+        embeddings._last_error = None
+        embeddings._last_error_at = 0.0
+        self._sys = sys
+        self._types = types
+
+    def tearDown(self):
+        settings.ai_embedding_provider = self._old["provider"]
+        settings.ai_embedding_expected_dim = self._old["expected"]
+        embeddings._model = None
+        embeddings._last_error = None
+        embeddings._last_error_at = 0.0
+
+    def _fake_module(self, dim):
+        fake = self._types.ModuleType("fastembed")
+
+        class FakeTextEmbedding:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            def embed(self, texts):
+                return iter([[0.0] * dim for _ in texts])
+
+        fake.TextEmbedding = FakeTextEmbedding
+        return fake
+
+    def test_wrong_dimension_rejected(self):
+        with mock.patch.dict(self._sys.modules, {"fastembed": self._fake_module(3)}), \
+             mock.patch.object(embeddings, "_available_memory_mb", return_value=9999):
+            with self.assertRaises(embeddings.EmbeddingUnavailable):
+                embeddings._load_model()
+        self.assertIsNone(embeddings._model)
+        self.assertIn("维度", embeddings._last_error or "")
+
+    def test_expected_dimension_accepted(self):
+        with mock.patch.dict(self._sys.modules, {"fastembed": self._fake_module(512)}), \
+             mock.patch.object(embeddings, "_available_memory_mb", return_value=9999):
+            model = embeddings._load_model()
+        self.assertIsNotNone(model)
+        self.assertIsNone(embeddings._last_error)
+
+
 if __name__ == "__main__":
     unittest.main()

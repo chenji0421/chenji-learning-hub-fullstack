@@ -3,6 +3,8 @@ name: v190 Prod Verify (read-only)
 # 临时隔离分支专用：仅只读探测生产，绝不部署、绝不改数据、绝不合并 main。
 # 手动触发 workflow_dispatch。
 on:
+  push:
+    branches: [v190-prod-verify-1203]
   workflow_dispatch:
 
 permissions:

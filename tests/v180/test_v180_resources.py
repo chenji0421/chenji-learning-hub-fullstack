@@ -57,6 +57,7 @@ class EmbeddingMemoryGuardTest(unittest.TestCase):
         settings.ai_embedding_unload_after_use = True
         settings.ai_embedding_lock_wait_seconds = 3.0
         embeddings._model = None
+        embeddings._loaded_once = False
 
     def tearDown(self):
         settings.ai_embedding_provider = self._old["provider"]
@@ -66,9 +67,19 @@ class EmbeddingMemoryGuardTest(unittest.TestCase):
         settings.ai_embedding_unload_after_use = self._old["unload"]
         settings.ai_embedding_lock_wait_seconds = self._old["wait"]
         embeddings._model = None
+        embeddings._loaded_once = False
 
     def test_required_free_uses_estimate_plus_safety(self):
+        embeddings._loaded_once = False
         self.assertEqual(embeddings._required_free_mb(), 380)
+
+    def test_warm_reload_uses_estimate_without_extra_margin(self):
+        """同一进程热重载：分配器已持有模型堆，不再重复加安全余量。"""
+        embeddings._loaded_once = True
+        try:
+            self.assertEqual(embeddings._required_free_mb(), 260)
+        finally:
+            embeddings._loaded_once = False
 
     def test_cgroup_limit_is_used_for_container_available_memory(self):
         values = {
@@ -133,6 +144,7 @@ class EmbeddingIntegrityTest(unittest.TestCase):
         settings.ai_embedding_provider = "fastembed"
         settings.ai_embedding_expected_dim = 512
         embeddings._model = None
+        embeddings._loaded_once = False
         embeddings._last_error = None
         embeddings._last_error_at = 0.0
         self._sys = sys
@@ -142,6 +154,7 @@ class EmbeddingIntegrityTest(unittest.TestCase):
         settings.ai_embedding_provider = self._old["provider"]
         settings.ai_embedding_expected_dim = self._old["expected"]
         embeddings._model = None
+        embeddings._loaded_once = False
         embeddings._last_error = None
         embeddings._last_error_at = 0.0
 

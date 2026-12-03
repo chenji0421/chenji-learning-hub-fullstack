@@ -21,6 +21,10 @@ _model_lock = threading.Lock()
 _status_cache: dict | None = None
 _last_error: str | None = None
 _last_error_at: float = 0.0
+# 本进程是否成功加载过模型。glibc / onnxruntime 卸载后仍保留一部分堆，
+# 热重载时继续按「冷加载 + 安全余量」要求内存会导致永远无法再次加载、
+# 检索静默回退为空。热重载只需保证模型本身的预估占用即可。
+_loaded_once = False
 ERROR_RETRY_SECONDS = 300
 
 
@@ -124,15 +128,23 @@ def _available_memory_mb() -> int | None:
 
 
 def _required_free_mb() -> int:
-    """加载前要求的最低可用内存：固定阈值与「模型预估 + 安全余量」取大者。"""
+    """加载前要求的最低可用内存。
+
+    * 冷加载（本进程从未成功加载过）：固定阈值与「模型预估 + 安全余量」取大者；
+    * 热重载：分配器已持有上一轮模型的堆，按模型预估（不加安全余量）判断，
+      否则「已卸载但仍被进程占着」的内存会被重复计算，导致永远无法再加载。
+    """
+    estimated = int(settings.ai_embedding_estimated_mb)
+    if _loaded_once:
+        return max(0, estimated)
     return max(
         int(settings.ai_embedding_min_free_mb),
-        int(settings.ai_embedding_estimated_mb) + int(settings.ai_embedding_safety_mb),
+        estimated + int(settings.ai_embedding_safety_mb),
     )
 
 
 def _load_model():
-    global _model, _last_error
+    global _model, _last_error, _loaded_once
     if _model is not None:
         return _model
     with _model_lock:
@@ -172,6 +184,7 @@ def _load_model():
                     f"（模型 {settings.ai_embedding_model}），已拒绝写入向量索引"
                 )
             _model = model
+            _loaded_once = True
             _last_error = None
             return _model
         except Exception as exc:

@@ -17,6 +17,9 @@ TMP = tempfile.mkdtemp(prefix="chl_classify_")
 os.environ["DATABASE_URL"] = f"sqlite:///{TMP}/t.db"
 os.environ["DATA_DIR"] = TMP
 
+_BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _BACKEND not in sys.path:
+    sys.path.insert(0, _BACKEND)
 if os.getcwd() not in sys.path:
     sys.path.insert(0, os.getcwd())
 

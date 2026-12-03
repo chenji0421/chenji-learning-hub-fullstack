@@ -46,21 +46,21 @@ jobs:
           docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}' 2>/dev/null
           echo "=== DB / JOURNAL / NEW TABLES / COLUMNS ==="
           docker exec -i chenji_hub_backend python - <<'PY'
-import json, sqlite3
-c = sqlite3.connect('/app/data/chenji_hub.db')
-one = lambda s: c.execute(s).fetchone()[0]
-print('journal_mode=', one('PRAGMA journal_mode'))
-print('integrity_check=', one('PRAGMA integrity_check'))
-tables = ['knowledge_categories', 'document_category_links', 'category_operations',
-          'documents', 'knowledge_notes', 'document_embeddings',
-          'ai_usage_logs', 'ai_budget_reservations', 'articles', 'plans', 'users']
-counts = {t: one('SELECT COUNT(*) FROM "%s"' % t) for t in tables}
-print('counts=', json.dumps(counts, ensure_ascii=False, sort_keys=True))
-cols = {t: [r[1] for r in c.execute('PRAGMA table_info("%s")' % t)]
-        for t in ['knowledge_categories', 'documents', 'library_folders']}
-print('columns=', json.dumps(cols, ensure_ascii=False, sort_keys=True))
-print('backfill_links=', one("SELECT COUNT(*) FROM document_category_links WHERE source='backfill'"))
-PY
+          import json, sqlite3
+          c = sqlite3.connect('/app/data/chenji_hub.db')
+          one = lambda s: c.execute(s).fetchone()[0]
+          print('journal_mode=', one('PRAGMA journal_mode'))
+          print('integrity_check=', one('PRAGMA integrity_check'))
+          tables = ['knowledge_categories', 'document_category_links', 'category_operations',
+                    'documents', 'knowledge_notes', 'document_embeddings',
+                    'ai_usage_logs', 'ai_budget_reservations', 'articles', 'plans', 'users']
+          counts = {t: one('SELECT COUNT(*) FROM "%s"' % t) for t in tables}
+          print('counts=', json.dumps(counts, ensure_ascii=False, sort_keys=True))
+          cols = {t: [r[1] for r in c.execute('PRAGMA table_info("%s")' % t)]
+                  for t in ['knowledge_categories', 'documents', 'library_folders']}
+          print('columns=', json.dumps(cols, ensure_ascii=False, sort_keys=True))
+          print('backfill_links=', one("SELECT COUNT(*) FROM document_category_links WHERE source='backfill'"))
+          PY
           echo "=== BACKUP COUNTS ==="
           for d in daily pre-deploy manual; do printf "%s: " "$d"; ls -1 /opt/chenji-backups/$d/*.json 2>/dev/null | wc -l; done
           echo "=== END ==="

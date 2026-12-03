@@ -135,6 +135,68 @@ class Settings(BaseSettings):
     # 无法内置，按需配置 YYYY-MM-DD（逗号分隔），留空表示不减免。
     ai_peak_holidays: str = ""
 
+    # ---- v1.8.0 自主知识库 Agent ----
+    # 本地语义向量：默认关闭。可设为 fastembed 并额外安装 fastembed 后才启用；
+    # 未启用时检索使用「全文 FTS5 + AI 查询扩展」，绝不伪造向量索引。
+    ai_embedding_provider: str = "none"  # none / fastembed
+    ai_embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    # 模型推理线程数与缓存目录（限制 CPU 占用，避免拖慢网站）
+    ai_embedding_threads: int = 1
+    ai_embedding_cache_dir: str = ""
+    # 加载模型前检查系统可用内存；低于该值直接拒绝加载并回退全文检索，
+    # 避免在 1.6GB 小内存服务器上因加载模型触发 OOM。
+    ai_embedding_min_free_mb: int = 350
+    # 模型加载后的预估占用与安全余量：实际门槛 = max(min_free, 预估 + 余量)。
+    # 只有 350MB 一个数字不足以防止「API 与 Worker 各加载一份」的叠加风险；
+    # 真正的单实例由 resource_gate 的跨进程文件锁保证。
+    ai_embedding_estimated_mb: int = 260
+    ai_embedding_safety_mb: int = 120
+    # 用完立即卸载模型并释放闸门（服务器默认开启）。查询时会重新加载，
+    # 换来的是「任何时刻只有一个进程持有模型」，对 1.6GB 机器是必要取舍。
+    ai_embedding_unload_after_use: bool = True
+    # 等待其它进程释放重资源闸门的最长时间（秒）；超时则回退全文检索。
+    ai_embedding_lock_wait_seconds: float = 3.0
+    # 首次下载模型可走镜像（例如 https://hf-mirror.com）；留空用官方源
+    hf_endpoint: str = ""
+    # Agent 工具调用循环上限（单次问答）
+    agent_max_tool_calls: int = 8
+    agent_timeout_seconds: int = 180
+    ai_max_tool_result_chars: int = 8000
+    # Agent 检索时用模型扩展同义 / 相关词（真实查询扩展，不伪造向量）
+    agent_query_expansion: bool = True
+    # 自动整理流水线（阶段级预算 / 重试 / 限流）
+    ingest_max_attempts: int = 5
+    ingest_worker_poll_seconds: int = 5
+    ingest_retry_base_seconds: int = 60
+    ingest_max_pages: int = 500
+    ingest_max_chars: int = 2_000_000
+    ingest_parse_timeout_seconds: int = 120
+    ingest_max_file_mb: int = 50
+    # 每份资料 AI 整理的输入字符上限（约 = token*2），防止一次批量上传失控
+    ingest_max_input_chars: int = 30000
+    ingest_ai_max_tokens: int = 4000
+    # 每份资料的处理预算（token 上限），超出即暂停而不是继续烧钱。
+    # 检查时会连带「下一次调用的预计输入 + 最大输出」，避免刚好越界。
+    ingest_doc_token_budget: int = 20000
+    # 任务锁与心跳：长任务按阶段刷新锁；启动恢复见 ingest_single_worker_mode
+    ingest_lock_seconds: int = 1800
+    # 单 Worker 部署（默认）：进程启动时把所有遗留 processing 任务立即回队。
+    # Docker 重建容器后 hostname 会变化，单 Worker 模式下无需依赖 hostname。
+    ingest_single_worker_mode: bool = True
+    # 图片 / 扫描件 OCR。默认关闭：必须在镜像中真实安装 tesseract + 中文语言包
+    # 才开启；未安装时流水线如实标记「无法提取文字」，绝不假装已理解图片内容。
+    ingest_ocr_enabled: bool = False
+    ingest_ocr_lang: str = "chi_sim+eng"
+    # OCR 资源保护：最多识别多少页、渲染 DPI、单次总时长（秒）
+    ingest_ocr_max_pages: int = 30
+    ingest_ocr_dpi: int = 200
+    ingest_ocr_timeout_seconds: int = 120
+    # 单张图片像素上限（宽×高），超过则等比缩小，避免超大图吃光内存
+    ingest_ocr_max_pixels: int = 20_000_000
+    # OCR 与向量模型共用跨进程重资源闸门：OCR 愿意多等一会儿（它是任务主流程），
+    # 避免与向量模型加载同时把内存顶到 OOM。
+    ingest_ocr_resource_wait_seconds: int = 300
+
     @field_validator("cookie_secure", mode="before")
     @classmethod
     def _blank_cookie_secure_means_auto(cls, value):
@@ -147,7 +209,14 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("sms_enabled", "smtp_enabled", "smtp_ssl", "ai_enabled", mode="before")
+    @field_validator(
+        "sms_enabled",
+        "smtp_enabled",
+        "smtp_ssl",
+        "ai_enabled",
+        "ai_embedding_unload_after_use",
+        mode="before",
+    )
     @classmethod
     def _blank_bool_means_false(cls, value):
         """docker-compose 里 ${SMS_ENABLED:-} 传空串时按关闭处理。"""

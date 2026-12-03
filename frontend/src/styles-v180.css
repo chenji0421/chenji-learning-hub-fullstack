@@ -1,0 +1,118 @@
+/* v1.8.0 知识 Agent：上传 / 队列 / 检索来源。
+   仅使用既有主题变量，不引入新的装饰性动画或数据大屏。 */
+
+/* 顶部三块功能面板让页面变长，Agent 区改为固定可视高度 + 内部滚动 */
+.ai-page .ai-layout { height: auto; }
+.ai-page .ai-main { height: min(72vh, 760px); min-height: 520px; }
+
+.agent-top {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.agent-panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.agent-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.agent-panel-head h2 { margin: 0; font-size: 1rem; }
+.agent-panel-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.agent-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: .84rem; color: var(--text-secondary); cursor: pointer; }
+
+.agent-drop {
+  border: 1.5px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  transition: border-color .15s ease;
+}
+.agent-drop:hover, .agent-drop:focus-visible, .agent-drop.drag-over {
+  border-color: var(--primary);
+  outline: none;
+}
+.agent-drop strong { display: block; color: var(--text); font-size: .9rem; }
+.agent-drop .muted { font-size: .76rem; }
+.agent-drop svg { color: var(--primary); flex: 0 0 auto; }
+
+.agent-uploading { font-size: .8rem; color: var(--text-secondary); }
+.agent-pending {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: .82rem; color: var(--text-secondary);
+  background: var(--bg-subtle); border-radius: var(--radius); padding: 8px 10px;
+}
+
+.agent-jobs, .agent-docs { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 240px; overflow-y: auto; }
+.agent-job { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; display: grid; gap: 5px; }
+.agent-job-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.agent-job-name { font-size: .86rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.agent-job-error { font-size: .76rem; color: var(--danger); overflow-wrap: anywhere; }
+.agent-job-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.agent-badge {
+  font-size: .7rem; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--muted);
+}
+.agent-badge-queued, .agent-badge-processing { color: var(--primary); border-color: var(--primary); }
+.agent-badge-completed { color: var(--success); border-color: var(--success); }
+.agent-badge-partial { color: var(--warning, var(--text-secondary)); border-color: var(--warning, var(--border)); }
+.agent-badge-failed { color: var(--danger); border-color: var(--danger); }
+.agent-parse-unsupported, .agent-parse-failed { color: var(--muted); }
+
+.agent-doc { border-bottom: 1px solid var(--border); padding-bottom: 7px; }
+.agent-doc:last-child { border-bottom: none; padding-bottom: 0; }
+.agent-doc-title { display: flex; align-items: center; gap: 8px; font-size: .86rem; flex-wrap: wrap; }
+.agent-doc-title a { color: var(--primary); text-decoration: none; }
+.agent-doc-title a:hover { text-decoration: underline; }
+.agent-doc-meta { font-size: .74rem; }
+
+.agent-categories summary { cursor: pointer; font-size: .8rem; color: var(--text-secondary); }
+.agent-cat-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; max-height: 160px; overflow-y: auto; }
+.tag-locked { color: var(--primary); border-color: var(--primary); }
+
+.agent-meta { margin-top: 10px; display: grid; gap: 8px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.agent-cites { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: .78rem; }
+.agent-cite {
+  border: 1px solid var(--border); background: transparent; color: var(--primary);
+  border-radius: 999px; padding: 2px 9px; font-size: .76rem; cursor: pointer;
+}
+.agent-cite:hover { border-color: var(--primary); }
+.agent-tools summary { cursor: pointer; font-size: .8rem; color: var(--text-secondary); }
+.agent-tools ol { margin: 6px 0 0; padding-left: 18px; font-size: .78rem; display: grid; gap: 6px; }
+.agent-tools li.tool-failed { color: var(--danger); }
+.agent-tool-result {
+  margin: 4px 0 0; padding: 6px 8px; max-height: 140px; overflow: auto;
+  background: var(--bg-subtle); border-radius: 7px; font-size: .72rem;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.agent-usage-line { font-size: .74rem; }
+
+.citation-view {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-subtle); padding: 10px 12px; display: grid; gap: 6px;
+}
+.citation-view-head { display: flex; align-items: center; gap: 10px; font-size: .84rem; }
+.citation-view-head .icon-btn { margin-left: auto; }
+.citation-view-text {
+  margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap;
+  font-size: .8rem; line-height: 1.6; color: var(--text-secondary);
+}
+
+.notice-muted { color: var(--muted); }
+
+@media (max-width: 980px) {
+  .ai-page .ai-main { height: 72vh; }
+  .agent-jobs, .agent-docs { max-height: none; }
+}

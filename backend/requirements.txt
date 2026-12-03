@@ -17,6 +17,21 @@ python-multipart>=0.0.9
 # PDF 文本提取（AI 学习助手读取 PDF 资料，仅服务端解析）
 pypdf>=5.0
 
+# v1.8.0 文档解析（自动整理流水线；只读取文本，不执行任何内容 / 宏）
+python-docx>=1.1.0
+python-pptx>=1.0.0
+openpyxl>=3.1.0
+
+# 本地 OCR（图片 / 扫描版 PDF）：pytesseract 调用系统 tesseract；
+# pdf2image 调用系统 poppler 渲染 PDF 页面。Dockerfile 已安装对应系统包。
+Pillow>=10.0.0
+pytesseract>=0.3.13
+pdf2image>=1.17.0
+
+# 本地语义向量（真实中文 Embedding）。镜像内置依赖；是否启用由
+# AI_EMBEDDING_PROVIDER 决定，加载前会检查可用内存，内存不足自动回退全文检索。
+fastembed>=0.4.0
+
 # 短信服务（阿里云短信认证）HTTP 请求
 httpx>=0.28.0
 

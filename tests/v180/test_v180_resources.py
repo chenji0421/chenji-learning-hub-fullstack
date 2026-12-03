@@ -1,0 +1,106 @@
+"""v1.8.0 生产内存保护回归：跨进程闸门 / 模型用完即卸 / 超时降级。"""
+import threading
+import unittest
+from unittest import mock
+
+from tests.v180 import support  # noqa: F401  初始化隔离测试库与数据目录
+
+from app.config import settings
+from app.services import embeddings, resource_gate
+
+
+class FakeModel:
+    def embed(self, texts):
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
+
+class ResourceGateTest(unittest.TestCase):
+    def test_second_thread_cannot_enter_while_held(self):
+        seen = []
+
+        def contender():
+            try:
+                with resource_gate.heavy_gate(0.2, "test-contender"):
+                    seen.append("acquired")
+            except TimeoutError:
+                seen.append("timeout")
+
+        with resource_gate.heavy_gate(1.0, "test-holder"):
+            t = threading.Thread(target=contender)
+            t.start()
+            t.join(5)
+        self.assertEqual(seen, ["timeout"])
+
+    def test_gate_released_after_exception(self):
+        with self.assertRaises(RuntimeError):
+            with resource_gate.heavy_gate(1.0, "test-error"):
+                raise RuntimeError("boom")
+        # 能再次获取说明锁已经释放
+        with resource_gate.heavy_gate(1.0, "test-again"):
+            pass
+
+
+class EmbeddingMemoryGuardTest(unittest.TestCase):
+    def setUp(self):
+        self._old = {
+            "provider": settings.ai_embedding_provider,
+            "min_free": settings.ai_embedding_min_free_mb,
+            "estimated": settings.ai_embedding_estimated_mb,
+            "safety": settings.ai_embedding_safety_mb,
+            "unload": settings.ai_embedding_unload_after_use,
+            "wait": settings.ai_embedding_lock_wait_seconds,
+        }
+        settings.ai_embedding_provider = "fastembed"
+        settings.ai_embedding_min_free_mb = 350
+        settings.ai_embedding_estimated_mb = 260
+        settings.ai_embedding_safety_mb = 120
+        settings.ai_embedding_unload_after_use = True
+        settings.ai_embedding_lock_wait_seconds = 3.0
+        embeddings._model = None
+
+    def tearDown(self):
+        settings.ai_embedding_provider = self._old["provider"]
+        settings.ai_embedding_min_free_mb = self._old["min_free"]
+        settings.ai_embedding_estimated_mb = self._old["estimated"]
+        settings.ai_embedding_safety_mb = self._old["safety"]
+        settings.ai_embedding_unload_after_use = self._old["unload"]
+        settings.ai_embedding_lock_wait_seconds = self._old["wait"]
+        embeddings._model = None
+
+    def test_required_free_uses_estimate_plus_safety(self):
+        self.assertEqual(embeddings._required_free_mb(), 380)
+
+    def test_cgroup_limit_is_used_for_container_available_memory(self):
+        values = {
+            "/sys/fs/cgroup/memory.max": 512 * 1024 * 1024,
+            "/sys/fs/cgroup/memory.current": 100 * 1024 * 1024,
+        }
+
+        def fake_read(path):
+            return values.get(path)
+
+        with mock.patch.object(embeddings, "_read_int", side_effect=fake_read):
+            self.assertEqual(embeddings._cgroup_available_mb(), 412)
+
+    def test_model_is_unloaded_after_embedding(self):
+        def fake_load():
+            embeddings._model = FakeModel()
+            return embeddings._model
+
+        with mock.patch.object(embeddings, "is_available", return_value=True), mock.patch.object(
+            embeddings, "_load_model", side_effect=fake_load
+        ):
+            out = embeddings.embed_texts(["你好", "世界"])
+        self.assertEqual(len(out), 2)
+        self.assertIsNone(embeddings._model)
+
+    def test_busy_gate_degrades_instead_of_hanging(self):
+        settings.ai_embedding_lock_wait_seconds = 0.1
+        with resource_gate.heavy_gate(1.0, "test-ocr-holder"):
+            with mock.patch.object(embeddings, "is_available", return_value=True):
+                with self.assertRaises(embeddings.EmbeddingUnavailable):
+                    embeddings.embed_texts(["无法拿到闸门"])
+
+
+if __name__ == "__main__":
+    unittest.main()

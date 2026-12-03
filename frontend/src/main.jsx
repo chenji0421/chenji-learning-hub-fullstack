@@ -4,6 +4,7 @@ import App from "./App.jsx";
 import "katex/dist/katex.min.css";
 import "./styles.css";
 import "./styles-v170.css";
+import "./styles-v180.css";
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>

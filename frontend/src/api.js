@@ -237,6 +237,8 @@ export const api = {
   },
   createLibraryLink: (payload) =>
     request("/api/admin/library/links", { method: "POST", body: JSON.stringify(payload) }),
+  createLibraryText: (payload) =>
+    request("/api/admin/library/text", { method: "POST", body: JSON.stringify(payload) }),
   updateLibraryFile: (id, payload) =>
     request(`/api/admin/library/files/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
   trashLibraryFile: (id) =>
@@ -285,6 +287,67 @@ export const api = {
   listAiMessages: (id) => request(`/api/admin/ai/conversations/${id}/messages`),
   saveAiNote: (payload) =>
     request("/api/admin/ai/save-note", { method: "POST", body: JSON.stringify(payload) }),
+
+  // ---------------- v1.8.0 知识 Agent ----------------
+  agentStatus: () => request("/api/admin/agent/status"),
+  agentAsk: (payload, signal) =>
+    request("/api/admin/agent/ask", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+    }),
+  agentRuns: (limit = 20) => request(`/api/admin/agent/runs?limit=${limit}`),
+  agentRunTools: (runId) => request(`/api/admin/agent/runs/${runId}/tools`),
+  agentUsage: () => request("/api/admin/agent/usage"),
+  agentJobs: (status, limit = 50) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (status) qs.set("status", status);
+    return request(`/api/admin/agent/jobs?${qs.toString()}`);
+  },
+  agentIngestFile: (fileId) =>
+    request(`/api/admin/agent/ingest/${fileId}`, { method: "POST" }),
+  agentReprocessFile: (fileId) =>
+    request(`/api/admin/agent/ingest/${fileId}/reprocess`, { method: "POST" }),
+  agentRetryJob: (jobId) =>
+    request(`/api/admin/agent/jobs/${jobId}/retry`, { method: "POST" }),
+  agentPauseJob: (jobId) =>
+    request(`/api/admin/agent/jobs/${jobId}/pause`, { method: "POST" }),
+  agentCancelJob: (jobId) =>
+    request(`/api/admin/agent/jobs/${jobId}/cancel`, { method: "POST" }),
+  agentReindex: (documentId = null, limit = 200) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (documentId != null) qs.set("document_id", String(documentId));
+    return request(`/api/admin/agent/reindex?${qs.toString()}`, { method: "POST" });
+  },
+  agentIngestPreview: () => request("/api/admin/agent/ingest-all/preview"),
+  agentIngestAll: (payload) =>
+    request("/api/admin/agent/ingest-all", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  agentDocuments: (q, limit = 50) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (q) qs.set("q", q);
+    return request(`/api/admin/agent/documents?${qs.toString()}`);
+  },
+  agentDocumentChunks: (documentId, start = 0, limit = 50) =>
+    request(
+      `/api/admin/agent/documents/${documentId}/chunks?start=${start}&limit=${limit}`
+    ),
+  agentCategories: () => request("/api/admin/agent/categories"),
+  agentUpdateCategory: (id, payload) =>
+    request(`/api/admin/agent/categories/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  agentDeleteCategory: (id) =>
+    request(`/api/admin/agent/categories/${id}`, { method: "DELETE" }),
+  agentSettings: () => request("/api/admin/agent/settings"),
+  agentUpdateSettings: (payload) =>
+    request("/api/admin/agent/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
 };
 
 // AI 流式对话：POST SSE，逐事件回调。返回一个可 abort 的控制器。

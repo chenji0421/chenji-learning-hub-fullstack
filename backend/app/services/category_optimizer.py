@@ -419,6 +419,14 @@ def validate_plan(db: Session, raw_plan: dict) -> dict:
                 if cat.locked:
                     bad.append({"category_id": cat.id, "reason": "分类已锁定"})
                     continue
+                if categories.has_locked_descendant(db, cat.id):
+                    bad.append(
+                        {
+                            "category_id": cat.id,
+                            "reason": "分类下有锁定子分类，跳过自动移动以保护锁定归属",
+                        }
+                    )
+                    continue
                 ok, why = categories.can_move(db, cat.id, parent.id if parent else None)
                 if not ok:
                     bad.append({"category_id": cat.id, "reason": why})
@@ -470,6 +478,14 @@ def validate_plan(db: Session, raw_plan: dict) -> dict:
                 if cat.locked or target.locked:
                     bad.append({"category_id": cat.id, "reason": "分类已锁定"})
                     continue
+                if categories.has_locked_descendant(db, cat.id):
+                    bad.append(
+                        {
+                            "category_id": cat.id,
+                            "reason": "分类下有锁定子分类，跳过自动合并以保护锁定归属",
+                        }
+                    )
+                    continue
                 if target.id in {d.id for d in categories.descendants(db, cat.id)}:
                     bad.append(
                         {"category_id": cat.id, "reason": "不能合并到自己的子分类"}
@@ -512,6 +528,15 @@ def validate_plan(db: Session, raw_plan: dict) -> dict:
                     {"type": "rename", "category_id": cat.id, "reason": "分类已锁定"}
                 )
                 continue
+            if categories.has_locked_descendant(db, cat.id):
+                skipped.append(
+                    {
+                        "type": "rename",
+                        "category_id": cat.id,
+                        "reason": "分类下有锁定子分类，跳过自动重命名以保护其路径",
+                    }
+                )
+                continue
             new_name = categories.clean_name(str(raw.get("name") or ""))
             if not new_name or new_name == cat.name:
                 continue
@@ -543,6 +568,14 @@ def validate_plan(db: Session, raw_plan: dict) -> dict:
                     continue
                 if cat.locked:
                     bad.append({"category_id": cat.id, "reason": "分类已锁定"})
+                    continue
+                if categories.has_locked_descendant(db, cat.id):
+                    bad.append(
+                        {
+                            "category_id": cat.id,
+                            "reason": "分类下有锁定子分类，跳过自动建立父级以保护其路径",
+                        }
+                    )
                     continue
                 if categories.depth_of(db, cat.id) + 1 > categories.MAX_DEPTH:
                     bad.append(
@@ -794,6 +827,12 @@ def apply_plan(db: Session, plan: dict, kind: str = "optimize_apply") -> Categor
                          "reason": "分类不存在或已锁定"}
                     )
                     continue
+                if categories.has_locked_descendant(db, cat.id):
+                    skipped.append(
+                        {"type": "move", "category_id": cat.id,
+                         "reason": "分类下有锁定子分类，跳过自动移动"}
+                    )
+                    continue
                 ok, why = categories.can_move(db, cat.id, parent.id)
                 if not ok:
                     skipped.append({"type": "move", "category_id": cat.id, "reason": why})
@@ -811,6 +850,12 @@ def apply_plan(db: Session, plan: dict, kind: str = "optimize_apply") -> Categor
                     skipped.append(
                         {"type": "move", "category_id": item.get("category_id"),
                          "reason": "分类不存在或已锁定"}
+                    )
+                    continue
+                if categories.has_locked_descendant(db, cat.id):
+                    skipped.append(
+                        {"type": "move", "category_id": cat.id,
+                         "reason": "分类下有锁定子分类，跳过自动移动"}
                     )
                     continue
                 ok, why = categories.can_move(db, cat.id, target_parent_id)
@@ -831,6 +876,12 @@ def apply_plan(db: Session, plan: dict, kind: str = "optimize_apply") -> Categor
                      "reason": "分类不存在、已锁定或名称为空"}
                 )
                 continue
+            if categories.has_locked_descendant(db, cat.id):
+                skipped.append(
+                    {"type": "rename", "category_id": cat.id,
+                     "reason": "分类下有锁定子分类，跳过自动重命名"}
+                )
+                continue
             cat.name = new_name
             categories.mirror_folder(db, cat)
             applied += 1
@@ -847,6 +898,12 @@ def apply_plan(db: Session, plan: dict, kind: str = "optimize_apply") -> Categor
                     skipped.append(
                         {"type": "merge", "category_id": item.get("category_id"),
                          "reason": "源分类不存在或已锁定"}
+                    )
+                    continue
+                if categories.has_locked_descendant(db, src.id):
+                    skipped.append(
+                        {"type": "merge", "category_id": src.id,
+                         "reason": "源分类下有锁定子分类，跳过自动合并"}
                     )
                     continue
                 if src.id == target.id:

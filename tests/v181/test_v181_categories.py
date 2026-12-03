@@ -1087,6 +1087,125 @@ class E_RelationSafetyTest(unittest.TestCase):
         finally:
             db.close()
 
+    def test_46_locked_descendant_blocks_auto_move_and_merge(self):
+        """父级未锁定、但子分类锁定：自动移动 / 合并必须整体跳过。"""
+        db = SessionLocal()
+        try:
+            target = KnowledgeCategory(
+                name="锁保护目标" + uuid.uuid4().hex[:6], parent_id=None,
+                created_by="manual",
+            )
+            parent = KnowledgeCategory(
+                name="锁保护父" + uuid.uuid4().hex[:6], parent_id=None,
+                created_by="manual",
+            )
+            db.add_all([target, parent])
+            db.flush()
+            child = KnowledgeCategory(
+                name="锁保护子" + uuid.uuid4().hex[:6], parent_id=parent.id,
+                created_by="manual", locked=True,
+            )
+            db.add(child)
+            db.commit()
+            target_id, parent_id, child_id = target.id, parent.id, child.id
+
+            move_plan = category_optimizer.validate_plan(
+                db,
+                {
+                    "operations": [
+                        {"type": "move", "category_ids": [parent_id],
+                         "target_parent_id": target_id, "reason": "测试"}
+                    ]
+                },
+            )
+            self.assertEqual(move_plan["operations"], [], "有锁定子分类时不应自动移动")
+            self.assertTrue(
+                any("锁定子分类" in (s.get("reason") or "") for s in move_plan["skipped"]),
+                move_plan,
+            )
+
+            merge_plan = category_optimizer.validate_plan(
+                db,
+                {
+                    "operations": [
+                        {"type": "merge", "category_ids": [parent_id],
+                         "target_id": target_id, "reason": "测试"}
+                    ]
+                },
+            )
+            self.assertEqual(merge_plan["operations"], [], "有锁定子分类时不应自动合并")
+            self.assertTrue(
+                any("锁定子分类" in (s.get("reason") or "") for s in merge_plan["skipped"]),
+                merge_plan,
+            )
+
+            # 结构未被改动
+            self.assertIsNone(db.get(KnowledgeCategory, parent_id).parent_id)
+            self.assertEqual(db.get(KnowledgeCategory, child_id).parent_id, parent_id)
+        finally:
+            for cid in (child_id, parent_id, target_id):
+                for folder in (
+                    db.query(LibraryFolder).filter(LibraryFolder.category_id == cid).all()
+                ):
+                    db.delete(folder)
+                c = db.get(KnowledgeCategory, cid)
+                if c is not None:
+                    db.delete(c)
+            db.commit()
+            db.close()
+
+    def test_47_apply_revalidates_lock_after_preview(self):
+        """预览生成后若分类被人工锁定，应用时必须重新校验并拒绝移动。"""
+        db = SessionLocal()
+        try:
+            target = KnowledgeCategory(
+                name="重校验目标" + uuid.uuid4().hex[:6], parent_id=None,
+                created_by="manual",
+            )
+            a = KnowledgeCategory(
+                name="重校验分类" + uuid.uuid4().hex[:6], parent_id=None,
+                created_by="manual",
+            )
+            db.add_all([target, a])
+            db.commit()
+            target_id, a_id = target.id, a.id
+
+            plan = category_optimizer.validate_plan(
+                db,
+                {
+                    "operations": [
+                        {"type": "move", "category_ids": [a_id],
+                         "target_parent_id": target_id, "reason": "测试"}
+                    ]
+                },
+            )
+            self.assertEqual(len(plan["operations"]), 1, plan)
+
+            # 预览之后人工锁定 → 应用时重新校验应跳过
+            db.get(KnowledgeCategory, a_id).locked = True
+            db.commit()
+
+            record = category_optimizer.apply_plan(db, plan, kind="test_revalidate")
+            self.assertIsNone(
+                db.get(KnowledgeCategory, a_id).parent_id,
+                "锁定后应用不应再移动分类",
+            )
+            self.assertTrue(
+                any("锁定" in (s.get("reason") or "") for s in (record.skipped or [])),
+                record.skipped,
+            )
+        finally:
+            for cid in (a_id, target_id):
+                for folder in (
+                    db.query(LibraryFolder).filter(LibraryFolder.category_id == cid).all()
+                ):
+                    db.delete(folder)
+                c = db.get(KnowledgeCategory, cid)
+                if c is not None:
+                    db.delete(c)
+            db.commit()
+            db.close()
+
 
 def _count_categories() -> int:
     db = SessionLocal()

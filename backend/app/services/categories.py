@@ -563,6 +563,16 @@ def descendants(db: Session, category_id: int) -> list[KnowledgeCategory]:
     return out
 
 
+def has_locked_descendant(db: Session, category_id: int) -> bool:
+    """分类的后代中是否存在已锁定节点。
+
+    锁定语义保护的是「该分类的归属不被 AI 改动」。移动 / 合并 / 重命名一个
+    父分类会连带改变其所有后代的路径，因此只要子树里存在锁定节点，自动整理
+    就应整体跳过该父级，把决定权交还人工，而不是间接改动锁定节点。
+    """
+    return any(c.locked for c in descendants(db, category_id))
+
+
 def llm_context(db: Session, max_chars: int = 6000) -> str:
     """给模型的现有分类树文本（带路径、别名、资料数）。"""
     lines: list[str] = []
